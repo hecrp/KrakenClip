@@ -11,6 +11,7 @@ pub mod krk_parser;
 pub mod ktaxonomy;
 pub mod lineage;
 pub mod logkrk_parser;
+pub mod read_ids;
 pub mod sequence_processor;
 pub mod tabular;
 pub mod taxon_query;

@@ -1,11 +1,13 @@
+use foldhash::fast::RandomState;
 use memchr::memchr;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::io::BufRead;
 
 use crate::io_util::open_buf_reader;
+use crate::read_ids::{ReadIdSet, MAX_ID_LEN};
 
-const BUFFER_SIZE: usize = 512 * 1024;
+const BUFFER_SIZE: usize = 4 * 1024;
 const TAB_CHAR: u8 = b'\t';
 const LF_CHAR: u8 = b'\n';
 
@@ -13,7 +15,6 @@ const LF_CHAR: u8 = b'\n';
 pub enum KrakenParseError {
     IoError(std::io::Error),
     Utf8Error(std::str::Utf8Error),
-    #[allow(dead_code)]
     MalformedLine(String),
 }
 
@@ -43,11 +44,16 @@ impl From<std::str::Utf8Error> for KrakenParseError {
 
 type KrakenResult<T> = Result<T, KrakenParseError>;
 
+/// Per-line lookups use foldhash: these keys are small integers from local
+/// files, so SipHash's DoS resistance only costs time here.
+type FastSet<T> = HashSet<T, RandomState>;
+type FastMap<K, V> = HashMap<K, V, RandomState>;
+
 /// Lightweight parse that only collects matching read IDs.
 pub fn parse_kraken_output(
     kraken_output: &str,
     save_taxids: &HashSet<u32>,
-) -> Result<HashSet<String>, Box<dyn Error>> {
+) -> Result<ReadIdSet, Box<dyn Error>> {
     Ok(parse_kraken_log(kraken_output, save_taxids, None)?)
 }
 
@@ -56,7 +62,7 @@ pub fn parse_kraken_output_with_taxids(
     kraken_output: &str,
     save_taxids: &HashSet<u32>,
     taxid_counts: &mut HashMap<u32, u64>,
-) -> KrakenResult<HashSet<String>> {
+) -> KrakenResult<ReadIdSet> {
     parse_kraken_log(kraken_output, save_taxids, Some(taxid_counts))
 }
 
@@ -79,7 +85,7 @@ pub fn parse_log_taxid(field: &[u8]) -> Option<u32> {
 }
 
 fn parse_digits(bytes: &[u8]) -> Option<u32> {
-    std::str::from_utf8(bytes).ok()?.parse().ok()
+    parse_u64(bytes).and_then(|value| u32::try_from(value).ok())
 }
 
 /// Aggregate direct counts per taxid from a Kraken classification log.
@@ -90,7 +96,7 @@ pub fn aggregate_taxid_counts(
     kraken_output: &str,
     use_read_len: bool,
 ) -> KrakenResult<HashMap<u32, u64>> {
-    let mut counts = HashMap::new();
+    let mut counts = FastMap::default();
     let mut reader = open_buf_reader(kraken_output)?;
     let mut buffer = Vec::with_capacity(BUFFER_SIZE);
     let mut tab_positions = Vec::with_capacity(5);
@@ -135,8 +141,7 @@ pub fn aggregate_taxid_counts(
             } else {
                 buffer.len()
             };
-            let len_field = std::str::from_utf8(&buffer[len_start..len_end])?;
-            parse_read_length(len_field)
+            parse_read_length(&buffer[len_start..len_end])
         } else {
             1
         };
@@ -145,24 +150,41 @@ pub fn aggregate_taxid_counts(
         *count = count.saturating_add(increment);
     }
 
-    Ok(counts)
+    Ok(counts.into_iter().collect())
 }
 
-fn parse_read_length(field: &str) -> u64 {
-    if let Some((left, right)) = field.split_once('|') {
-        left.parse::<u64>().unwrap_or(0) + right.parse::<u64>().unwrap_or(0)
-    } else {
-        field.parse::<u64>().unwrap_or(1).max(1)
+/// Read length field: `len`, or `len1|len2` for pairs.
+fn parse_read_length(field: &[u8]) -> u64 {
+    match memchr(b'|', field) {
+        Some(bar) => parse_u64(&field[..bar])
+            .unwrap_or(0)
+            .saturating_add(parse_u64(&field[bar + 1..]).unwrap_or(0)),
+        None => parse_u64(field).unwrap_or(1).max(1),
     }
+}
+
+/// Plain decimal digits only, like `str::parse::<u64>` without a sign.
+fn parse_u64(bytes: &[u8]) -> Option<u64> {
+    if bytes.is_empty() {
+        return None;
+    }
+    bytes.iter().try_fold(0_u64, |value, &byte| {
+        let digit = byte.wrapping_sub(b'0');
+        if digit > 9 {
+            return None;
+        }
+        value.checked_mul(10)?.checked_add(u64::from(digit))
+    })
 }
 
 fn parse_kraken_log(
     kraken_output: &str,
     save_taxids: &HashSet<u32>,
-    mut taxid_counts: Option<&mut HashMap<u32, u64>>,
-) -> KrakenResult<HashSet<String>> {
-    let estimated_results = save_taxids.len().saturating_mul(1000).max(1024);
-    let mut save_readids = HashSet::with_capacity(estimated_results);
+    taxid_counts: Option<&mut HashMap<u32, u64>>,
+) -> KrakenResult<ReadIdSet> {
+    let save_taxids: FastSet<u32> = save_taxids.iter().copied().collect();
+    let mut matched: FastMap<u32, u64> = FastMap::default();
+    let mut save_readids = ReadIdSet::with_capacity(1024, 32);
     let mut reader = open_buf_reader(kraken_output)?;
     let mut buffer = Vec::with_capacity(BUFFER_SIZE);
     let mut tab_positions = Vec::with_capacity(4);
@@ -211,15 +233,23 @@ fn parse_kraken_log(
 
         let readid_start = tab_positions[0] + 1;
         let readid_end = tab_positions[1];
-        let readid = std::str::from_utf8(&buffer[readid_start..readid_end])?.to_string();
+        let readid = &buffer[readid_start..readid_end];
+        if readid.len() > MAX_ID_LEN {
+            return Err(KrakenParseError::MalformedLine(format!(
+                "read ID longer than {MAX_ID_LEN} bytes"
+            )));
+        }
 
         if save_readids.insert(readid) {
-            if let Some(counts) = taxid_counts.as_mut() {
-                *counts.entry(taxid).or_insert(0) += 1;
-            }
+            *matched.entry(taxid).or_insert(0) += 1;
         }
     }
 
+    if let Some(counts) = taxid_counts {
+        for (taxid, count) in matched {
+            *counts.entry(taxid).or_insert(0) += count;
+        }
+    }
     Ok(save_readids)
 }
 
@@ -242,6 +272,17 @@ mod tests {
         assert_eq!(parse_log_taxid(b"Escherichia coli"), None);
         assert_eq!(parse_log_taxid(b"name (taxid abc)"), None);
         assert_eq!(parse_log_taxid(b""), None);
+        assert_eq!(parse_log_taxid(b"+5"), None);
+        assert_eq!(parse_log_taxid(b"4294967296"), None);
+    }
+
+    #[test]
+    fn parses_read_lengths() {
+        assert_eq!(parse_read_length(b"150"), 150);
+        assert_eq!(parse_read_length(b"150|148"), 298);
+        assert_eq!(parse_read_length(b"0"), 1);
+        assert_eq!(parse_read_length(b"x"), 1);
+        assert_eq!(parse_read_length(b"x|20"), 20);
     }
 
     #[test]
@@ -257,7 +298,8 @@ mod tests {
         let mut per_taxid = HashMap::new();
         let ids =
             parse_kraken_output_with_taxids(path, &HashSet::from([3]), &mut per_taxid).unwrap();
-        assert_eq!(ids, HashSet::from(["r1".to_string()]));
+        assert_eq!(ids.len(), 1);
+        assert!(ids.contains(b"r1"));
         assert_eq!(per_taxid, HashMap::from([(3, 1)]));
 
         let counts = aggregate_taxid_counts(path, false).unwrap();

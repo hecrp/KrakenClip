@@ -19,6 +19,7 @@ use krakenclip::kreport_builder::make_kreport;
 use krakenclip::krk_parser::{collect_flat_taxons, parse_kraken2_report};
 use krakenclip::lineage::{krona_rows, mpa_rows, LineageOptions};
 use krakenclip::logkrk_parser::parse_kraken_output;
+use krakenclip::read_ids::ReadIdSet;
 use krakenclip::sequence_processor::process_sequence_files;
 use tempfile::tempdir;
 
@@ -219,7 +220,7 @@ fn benchmark_gzip_helper(c: &mut Criterion) {
     writeln!(encoder, "!!!!").unwrap();
     encoder.finish().unwrap();
 
-    let readids = HashSet::from(["read1".to_string()]);
+    let readids: ReadIdSet = ["read1"].into_iter().collect();
     let output = directory.path().join("out.fastq");
     c.bench_function("extract from gzip fastq", |b| {
         b.iter(|| {
