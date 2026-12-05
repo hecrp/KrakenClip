@@ -1,49 +1,46 @@
 use crate::krk_parser::TaxonEntry;
 use colored::*;
 
-pub struct TaxonInfo {
-    pub taxon: TaxonEntry,
-    pub parents: Vec<TaxonEntry>,
-    pub children: Vec<TaxonEntry>,
+/// A taxon with its ancestors (root first) and its subtree, borrowed from
+/// the parsed report.
+pub struct TaxonInfo<'a> {
+    pub taxon: &'a TaxonEntry,
+    pub parents: Vec<&'a TaxonEntry>,
 }
 
-pub fn find_taxon_info(root: &TaxonEntry, target_tax_id: u64) -> Option<TaxonInfo> {
-    fn find_taxon_recursive(
-        entry: &TaxonEntry,
-        target_tax_id: u64,
-        parents: &mut Vec<TaxonEntry>,
-    ) -> Option<TaxonInfo> {
-        if entry.taxon_id() == target_tax_id {
-            let mut all_children = Vec::new();
-            collect_children(&entry.children, &mut all_children);
+impl<'a> TaxonInfo<'a> {
+    /// Direct children; deeper descendants hang off each child.
+    pub fn children(&self) -> &'a [TaxonEntry] {
+        &self.taxon.children
+    }
+}
 
+/// Find a taxon by id. Iterative depth-first search, so deep trees cannot
+/// overflow the stack; nothing is cloned.
+pub fn find_taxon_info(root: &TaxonEntry, target_tax_id: u64) -> Option<TaxonInfo<'_>> {
+    // Each frame is a node and the index of its next child to visit.
+    let mut path: Vec<(&TaxonEntry, usize)> = vec![(root, 0)];
+    if root.taxon_id() == target_tax_id {
+        return Some(TaxonInfo {
+            taxon: root,
+            parents: Vec::new(),
+        });
+    }
+    while let Some((node, next_child)) = path.last_mut() {
+        let Some(child) = node.children.get(*next_child) else {
+            path.pop();
+            continue;
+        };
+        *next_child += 1;
+        if child.taxon_id() == target_tax_id {
             return Some(TaxonInfo {
-                taxon: entry.clone(),
-                parents: parents.clone(),
-                children: all_children,
+                taxon: child,
+                parents: path.iter().map(|(node, _)| *node).collect(),
             });
         }
-
-        for child in &entry.children {
-            parents.push(entry.clone());
-            if let Some(info) = find_taxon_recursive(child, target_tax_id, parents) {
-                return Some(info);
-            }
-            parents.pop();
-        }
-
-        None
+        path.push((child, 0));
     }
-
-    fn collect_children(entries: &[TaxonEntry], all_children: &mut Vec<TaxonEntry>) {
-        for entry in entries {
-            all_children.push(entry.clone());
-            collect_children(&entry.children, all_children);
-        }
-    }
-
-    let mut parents = Vec::new();
-    find_taxon_recursive(root, target_tax_id, &mut parents)
+    None
 }
 
 pub fn print_taxon_info(info: &TaxonInfo) {
@@ -69,10 +66,10 @@ pub fn print_taxon_info(info: &TaxonInfo) {
         "\n{}",
         "Taxonomic Subtree - C clade fragments - D direct fragments".bold()
     );
-    print_taxonomic_tree(&info.parents, &info.taxon, &info.children);
+    print_taxonomic_tree(&info.parents, info.taxon, info.children());
 }
 
-fn print_taxonomic_tree(parents: &[TaxonEntry], current: &TaxonEntry, children: &[TaxonEntry]) {
+fn print_taxonomic_tree(parents: &[&TaxonEntry], current: &TaxonEntry, children: &[TaxonEntry]) {
     for (i, parent) in parents.iter().enumerate() {
         println!(
             "{}├── {}: {} (C{}) (D{})",

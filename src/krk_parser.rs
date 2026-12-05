@@ -1,12 +1,11 @@
 use memchr::memchr_iter;
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
-use std::io::Read;
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::path::Path;
 use std::time::Instant;
 
-const BUFFER_SIZE: usize = 512 * 1024;
+use crate::io_util::open_buf_reader;
+
 const TAB_CHAR: u8 = b'\t';
 const SPACE_CHAR: u8 = b' ';
 const NEWLINE_CHAR: u8 = b'\n';
@@ -151,38 +150,31 @@ impl Default for KrakenReport {
     }
 }
 
-/// Cache of common taxonomic rank codes.
-pub struct StringCache {
-    rank_codes: Vec<String>,
-}
-
-impl StringCache {
-    fn new() -> Self {
-        let mut rank_codes = Vec::with_capacity(16);
-        for code in ["R", "D", "P", "C", "O", "F", "G", "S", "U"].iter() {
-            rank_codes.push((*code).to_string());
-        }
-        Self { rank_codes }
-    }
-
-    fn get_rank_code(&mut self, code: &str) -> String {
-        for existing in &self.rank_codes {
-            if existing == code {
-                return existing.clone();
+/// Parse one numeric report column, warning (with the line number, when
+/// given) if it is not a number. Kraken2 pads percentages (`%6.2f`), so the
+/// field is trimmed first.
+fn parse_number<T: std::str::FromStr + Default>(
+    bytes: &[u8],
+    what: &str,
+    line_number: Option<usize>,
+) -> T {
+    let text = std::str::from_utf8(bytes).map(str::trim);
+    match text.as_ref().map(|text| text.parse::<T>()) {
+        Ok(Ok(value)) => value,
+        _ => {
+            if let Some(line_num) = line_number {
+                eprintln!(
+                    "Warning: Failed to parse {what} value '{}' at line {line_num}",
+                    String::from_utf8_lossy(bytes)
+                );
             }
+            T::default()
         }
-        let code_string = code.to_string();
-        self.rank_codes.push(code_string.clone());
-        code_string
     }
 }
 
 #[inline(always)]
-pub fn parse_line(
-    line: &[u8],
-    string_cache: &mut StringCache,
-    line_number: Option<usize>,
-) -> Option<TaxonEntry> {
+pub fn parse_line(line: &[u8], line_number: Option<usize>) -> Option<TaxonEntry> {
     // Standard reports have 6 columns; `--report-minimizer-data` reports have
     // 8 (two minimizer columns before the rank). As in KrakenTools, the first
     // three columns are percentage/clade/direct and the last three are
@@ -210,24 +202,14 @@ pub fn parse_line(
     }
 
     let last = tab_count - 1;
-    let field_starts = [
-        0,
-        tab_positions[0] + 1,
-        tab_positions[1] + 1,
-        tab_positions[last - 2] + 1,
-        tab_positions[last - 1] + 1,
-        tab_positions[last] + 1,
-    ];
-    let field_ends = [
-        tab_positions[0],
-        tab_positions[1],
-        tab_positions[2],
-        tab_positions[last - 1],
-        tab_positions[last],
-        line.len(),
-    ];
+    let field = |start: usize, end: usize| &line[start..end];
+    let percentage_bytes = field(0, tab_positions[0]);
+    let clade_bytes = field(tab_positions[0] + 1, tab_positions[1]);
+    let direct_bytes = field(tab_positions[1] + 1, tab_positions[2]);
+    let rank_bytes = field(tab_positions[last - 2] + 1, tab_positions[last - 1]);
+    let taxid_bytes = field(tab_positions[last - 1] + 1, tab_positions[last]);
+    let name_start = tab_positions[last] + 1;
 
-    let name_start = field_starts[5];
     let mut level = 0;
     let mut i = name_start;
     while i + 1 < line.len() && line[i] == SPACE_CHAR && line[i + 1] == SPACE_CHAR {
@@ -235,8 +217,7 @@ pub fn parse_line(
         i += 2;
     }
 
-    let name_bytes = &line[name_start + level * 2..];
-    let name = match std::str::from_utf8(name_bytes) {
+    let name = match std::str::from_utf8(&line[name_start + level * 2..]) {
         Ok(s) => s.trim(),
         Err(e) => {
             if let Some(line_num) = line_number {
@@ -249,74 +230,7 @@ pub fn parse_line(
         }
     };
 
-    let percentage_bytes = &line[field_starts[0]..field_ends[0]];
-    let percentage = match std::str::from_utf8(percentage_bytes) {
-        Ok(s) => s.trim().parse::<f64>().unwrap_or_else(|_| {
-            if let Some(line_num) = line_number {
-                eprintln!(
-                    "Warning: Failed to parse percentage value '{}' at line {}",
-                    s, line_num
-                );
-            }
-            0.0
-        }),
-        Err(_) => {
-            if let Some(line_num) = line_number {
-                eprintln!(
-                    "Warning: Invalid UTF-8 in percentage field at line {}",
-                    line_num
-                );
-            }
-            0.0
-        }
-    };
-
-    let clade_bytes = &line[field_starts[1]..field_ends[1]];
-    let clade_reads = match std::str::from_utf8(clade_bytes) {
-        Ok(s) => s.trim().parse::<u64>().unwrap_or_else(|_| {
-            if let Some(line_num) = line_number {
-                eprintln!(
-                    "Warning: Failed to parse clade reads value '{}' at line {}",
-                    s, line_num
-                );
-            }
-            0
-        }),
-        Err(_) => {
-            if let Some(line_num) = line_number {
-                eprintln!(
-                    "Warning: Invalid UTF-8 in clade reads field at line {}",
-                    line_num
-                );
-            }
-            0
-        }
-    };
-
-    let direct_bytes = &line[field_starts[2]..field_ends[2]];
-    let direct_reads = match std::str::from_utf8(direct_bytes) {
-        Ok(s) => s.trim().parse::<u64>().unwrap_or_else(|_| {
-            if let Some(line_num) = line_number {
-                eprintln!(
-                    "Warning: Failed to parse direct reads value '{}' at line {}",
-                    s, line_num
-                );
-            }
-            0
-        }),
-        Err(_) => {
-            if let Some(line_num) = line_number {
-                eprintln!(
-                    "Warning: Invalid UTF-8 in direct reads field at line {}",
-                    line_num
-                );
-            }
-            0
-        }
-    };
-
-    let rank_bytes = &line[field_starts[3]..field_ends[3]];
-    let rank_str = match std::str::from_utf8(rank_bytes) {
+    let rank = match std::str::from_utf8(rank_bytes) {
         Ok(s) => s.trim(),
         Err(_) => {
             if let Some(line_num) = line_number {
@@ -325,37 +239,14 @@ pub fn parse_line(
             ""
         }
     };
-    let rank = string_cache.get_rank_code(rank_str);
-
-    let taxon_bytes = &line[field_starts[4]..field_ends[4]];
-    let taxid = match std::str::from_utf8(taxon_bytes) {
-        Ok(s) => s.trim().parse::<u32>().unwrap_or_else(|_| {
-            if let Some(line_num) = line_number {
-                eprintln!(
-                    "Warning: Failed to parse taxon ID value '{}' at line {}",
-                    s, line_num
-                );
-            }
-            0
-        }),
-        Err(_) => {
-            if let Some(line_num) = line_number {
-                eprintln!(
-                    "Warning: Invalid UTF-8 in taxon ID field at line {}",
-                    line_num
-                );
-            }
-            0
-        }
-    };
 
     Some(TaxonEntry {
-        percentage,
-        clade_reads,
-        direct_reads,
-        rank,
-        taxid,
-        name: name.to_string(),
+        percentage: parse_number(percentage_bytes, "percentage", line_number),
+        clade_reads: parse_number(clade_bytes, "clade reads", line_number),
+        direct_reads: parse_number(direct_bytes, "direct reads", line_number),
+        rank: rank.to_owned(),
+        taxid: parse_number(taxid_bytes, "taxon ID", line_number),
+        name: name.to_owned(),
         depth: level,
         children: Vec::new(),
     })
@@ -395,88 +286,34 @@ pub fn build_hierarchy_optimized(entries: Vec<TaxonEntry>) -> Vec<TaxonEntry> {
     hierarchy
 }
 
-struct OptimizedBuffer {
-    buffer: Box<[u8]>,
-    pos: usize,
-    cap: usize,
-    file: File,
-}
-
-impl OptimizedBuffer {
-    fn new(file: File) -> Self {
-        Self {
-            buffer: vec![0; BUFFER_SIZE].into_boxed_slice(),
-            pos: 0,
-            cap: 0,
-            file,
+/// Call `visit` with each parsed report line and its 1-based line number.
+/// Plain and gzip-compressed reports are accepted.
+fn for_each_report_line<F>(file_path: &str, mut visit: F) -> std::io::Result<()>
+where
+    F: FnMut(TaxonEntry),
+{
+    let mut reader = open_buf_reader(file_path)?;
+    let mut line = Vec::with_capacity(1024);
+    let mut line_number = 0;
+    loop {
+        line.clear();
+        if reader.read_until(NEWLINE_CHAR, &mut line)? == 0 {
+            return Ok(());
         }
-    }
-
-    fn fill_buffer(&mut self) -> std::io::Result<usize> {
-        self.pos = 0;
-        self.cap = self.file.read(&mut self.buffer)?;
-        Ok(self.cap)
-    }
-
-    fn read_line(&mut self, line_buffer: &mut Vec<u8>) -> std::io::Result<bool> {
-        line_buffer.clear();
-
-        if self.pos >= self.cap {
-            match self.fill_buffer() {
-                Ok(0) => return Ok(false),
-                Ok(_) => {}
-                Err(e) => {
-                    return Err(std::io::Error::new(
-                        e.kind(),
-                        format!("Failed to read from file: {}", e),
-                    ))
-                }
-            }
+        line_number += 1;
+        if line.last() == Some(&NEWLINE_CHAR) {
+            line.pop();
         }
-
-        loop {
-            let mut i = self.pos;
-            while i < self.cap {
-                if self.buffer[i] == NEWLINE_CHAR {
-                    line_buffer.extend_from_slice(&self.buffer[self.pos..i]);
-                    self.pos = i + 1;
-                    return Ok(true);
-                }
-                i += 1;
-            }
-
-            line_buffer.extend_from_slice(&self.buffer[self.pos..self.cap]);
-
-            match self.fill_buffer() {
-                Ok(0) => return Ok(!line_buffer.is_empty()),
-                Ok(_) => {}
-                Err(e) => {
-                    return Err(std::io::Error::new(
-                        e.kind(),
-                        format!("Failed to read next buffer block: {}", e),
-                    ))
-                }
-            }
+        if let Some(entry) = parse_line(&line, Some(line_number)) {
+            visit(entry);
         }
     }
 }
 
 pub fn parse_kraken2_report(file_path: &str) -> Result<(KrakenReport, f64), std::io::Error> {
-    let file = File::open(file_path)?;
-    let file_size = file.metadata().map(|m| m.len() as usize).unwrap_or(0);
-    let mut buffer = OptimizedBuffer::new(file);
     let start_time = Instant::now();
-    let mut string_cache = StringCache::new();
-    let mut line_buffer = Vec::with_capacity(1024);
-    let mut entries = Vec::with_capacity(file_size / 50);
-
-    let mut line_number = 1;
-    while buffer.read_line(&mut line_buffer)? {
-        if let Some(entry) = parse_line(&line_buffer, &mut string_cache, Some(line_number)) {
-            entries.push(entry);
-        }
-        line_number += 1;
-    }
+    let mut entries = Vec::new();
+    for_each_report_line(file_path, |entry| entries.push(entry))?;
 
     let mut hierarchy = build_hierarchy_optimized(entries);
 
@@ -529,32 +366,22 @@ pub fn iter_flat_taxons<F>(
 where
     F: FnMut(FlatTaxon),
 {
-    let file = File::open(file_path)?;
-    let mut buffer = OptimizedBuffer::new(file);
-    let mut string_cache = StringCache::new();
-    let mut line_buffer = Vec::with_capacity(1024);
-    let mut line_number = 1;
     let rank_filter = rank_filter.map(|rank| if rank == "K" { "D" } else { rank });
-
-    while buffer.read_line(&mut line_buffer)? {
-        if let Some(entry) = parse_line(&line_buffer, &mut string_cache, Some(line_number)) {
-            // Exact match: `S` must not also select `S1`/`S2` sub-ranks, whose
-            // reads are already contained in the parent species clade.
-            if rank_filter.is_none_or(|rank| entry.rank == rank) {
-                visit(FlatTaxon {
-                    percentage: entry.percentage,
-                    clade_reads: entry.clade_reads,
-                    direct_reads: entry.direct_reads,
-                    rank: entry.rank,
-                    taxid: entry.taxid,
-                    name: entry.name,
-                    depth: entry.depth,
-                });
-            }
+    for_each_report_line(file_path, |entry| {
+        // Exact match: `S` must not also select `S1`/`S2` sub-ranks, whose
+        // reads are already contained in the parent species clade.
+        if rank_filter.is_none_or(|rank| entry.rank == rank) {
+            visit(FlatTaxon {
+                percentage: entry.percentage,
+                clade_reads: entry.clade_reads,
+                direct_reads: entry.direct_reads,
+                rank: entry.rank,
+                taxid: entry.taxid,
+                name: entry.name,
+                depth: entry.depth,
+            });
         }
-        line_number += 1;
-    }
-    Ok(())
+    })
 }
 
 /// Collect flat taxa matching an optional rank filter without building a tree.
@@ -606,8 +433,7 @@ mod tests {
     #[test]
     fn test_parse_line() {
         let test_line = b"50.00\t1000\t500\tP\t123\t  Bacteria";
-        let mut cache = StringCache::new();
-        let result = parse_line(test_line, &mut cache, None);
+        let result = parse_line(test_line, None);
         assert!(result.is_some());
         let entry = result.unwrap();
         assert_eq!(entry.depth, 1);
@@ -622,8 +448,7 @@ mod tests {
     #[test]
     fn parse_line_accepts_minimizer_report_columns() {
         let test_line = b"40.00\t400\t350\t1200\t800\tS\t562\t    Escherichia coli\r";
-        let mut cache = StringCache::new();
-        let entry = parse_line(test_line, &mut cache, None).unwrap();
+        let entry = parse_line(test_line, None).unwrap();
         assert_eq!(entry.percentage, 40.0);
         assert_eq!(entry.clade_reads, 400);
         assert_eq!(entry.direct_reads, 350);
@@ -636,8 +461,7 @@ mod tests {
     #[test]
     fn parse_line_accepts_padded_numbers() {
         // Kraken2 writes percentages with `%6.2f`, i.e. left-padded.
-        let mut cache = StringCache::new();
-        let entry = parse_line(b"  6.67\t10\t10\tS1\t83333\t  K-12", &mut cache, None).unwrap();
+        let entry = parse_line(b"  6.67\t10\t10\tS1\t83333\t  K-12", None).unwrap();
         assert_eq!(entry.percentage, 6.67);
         assert_eq!(entry.clade_reads, 10);
         assert_eq!(entry.taxid, 83333);
@@ -645,8 +469,7 @@ mod tests {
 
     #[test]
     fn parse_line_rejects_too_few_columns() {
-        let mut cache = StringCache::new();
-        assert!(parse_line(b"50.00\t1000\t500\tP\t123", &mut cache, None).is_none());
+        assert!(parse_line(b"50.00\t1000\t500\tP\t123", None).is_none());
     }
 
     #[test]

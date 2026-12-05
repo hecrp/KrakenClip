@@ -35,10 +35,10 @@ fn main() {
 
     if let Some(info) = find_taxon_info(&report.root, 3) {
         println!(
-            "Found taxon {} with {} parents and {} descendants",
+            "Found taxon {} with {} parents and {} direct children",
             info.taxon.name,
             info.parents.len(),
-            info.children.len()
+            info.children().len()
         );
     }
 

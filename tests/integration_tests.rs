@@ -650,6 +650,41 @@ fn analyze_reads_reports_with_minimizer_columns() {
 }
 
 #[test]
+fn analyze_tax_id_prints_each_descendant_once() {
+    let directory = tempdir().unwrap();
+    let report = write_file(
+        directory.path(),
+        "deep.kreport",
+        "100.00\t10\t0\tR\t1\troot\n100.00\t10\t0\tD\t2\t  Bacteria\n100.00\t10\t0\tP\t3\t    Phylum\n100.00\t10\t0\tC\t4\t      Class\n100.00\t10\t10\tS\t5\t        Species\n",
+    );
+    let output = run(&["analyze", report.to_str().unwrap(), "--tax-id", "2"]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    for name in ["1: root", "3: Phylum", "4: Class", "5: Species"] {
+        assert_eq!(stdout.matches(name).count(), 1, "{name}\n{stdout}");
+    }
+    assert!(
+        stdout.contains("│   │           └── 5: Species (C10) (D10)"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn analyze_reads_gzip_reports() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("report.kreport.gz");
+    let mut encoder = GzEncoder::new(fs::File::create(&path).unwrap(), Compression::fast());
+    encoder
+        .write_all(b"10.00\t1\t1\tU\t0\tunclassified\n90.00\t9\t0\tR\t1\troot\n90.00\t9\t9\tS\t3\t  Species alpha\n")
+        .unwrap();
+    encoder.finish().unwrap();
+    let output = run(&["analyze", path.to_str().unwrap(), "--tax-id", "3"]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("Name: Species alpha"), "{stdout}");
+}
+
+#[test]
 fn mpa_header_is_optional_for_single_reports() {
     let directory = tempdir().unwrap();
     let plain = directory.path().join("plain.mpa");
