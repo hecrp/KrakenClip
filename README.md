@@ -184,8 +184,10 @@ Counts are aggregated from the log without storing read IDs. The report is byte-
 ```bash
 krakenclip generate-test-data -o report.txt -l 100000 -t dense
 krakenclip generate-test-data -o sample.bracken -l 100000 -t bracken
-krakenclip generate-test-data -o sample.log -l 1000000 -t log
+krakenclip generate-test-data -o sample.log -l 1000000 -t log --seed 42
 ```
+
+`--seed` makes the output reproducible (same seed, same file); the benchmarks use a fixed seed.
 
 ## Performance
 

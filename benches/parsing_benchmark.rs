@@ -2,14 +2,18 @@ use std::hint::black_box;
 use std::path::PathBuf;
 
 use criterion::{criterion_group, criterion_main, Criterion};
-use krakenclip::generate_test_data::generate_data;
+use krakenclip::generate_test_data::generate_data_with_seed;
+
+/// Fixed seed: every run benchmarks the same generated inputs.
+const BENCH_SEED: u64 = 0x6b72_616b;
 use krakenclip::krk_parser::parse_kraken2_report;
 use tempfile::tempdir;
 
 fn large_report_path(lines: usize) -> (tempfile::TempDir, PathBuf) {
     let directory = tempdir().expect("tempdir");
     let path = directory.path().join(format!("report_{lines}.txt"));
-    generate_data(path.to_str().unwrap(), lines, "dense").expect("generate report");
+    generate_data_with_seed(path.to_str().unwrap(), lines, "dense", Some(BENCH_SEED))
+        .expect("generate report");
     (directory, path)
 }
 

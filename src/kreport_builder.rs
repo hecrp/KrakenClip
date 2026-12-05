@@ -249,11 +249,16 @@ fn write_node(
     total_reads: u64,
 ) -> Result<(), Box<dyn Error>> {
     let percentage = (node.clade_reads as f64 / total_reads as f64) * 100.0;
-    let indent = "  ".repeat(node.level);
     writeln!(
         writer,
-        "{percentage:6.2}\t{}\t{}\t{}\t{}\t{}{}",
-        node.clade_reads, node.direct_reads, node.rank, node.taxid, indent, node.name
+        "{percentage:6.2}\t{}\t{}\t{}\t{}\t{:indent$}{}",
+        node.clade_reads,
+        node.direct_reads,
+        node.rank,
+        node.taxid,
+        "",
+        node.name,
+        indent = node.level * 2
     )?;
     Ok(())
 }

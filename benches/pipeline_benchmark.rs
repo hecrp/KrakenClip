@@ -14,7 +14,10 @@ use krakenclip::combine::{combine_kreports, CombineOptions};
 use krakenclip::diversity::{
     alpha_from_bracken, beta_matrix, load_sample_counts_bracken, AlphaMetric,
 };
-use krakenclip::generate_test_data::generate_data;
+use krakenclip::generate_test_data::generate_data_with_seed;
+
+/// Fixed seed: every run benchmarks the same generated inputs.
+const BENCH_SEED: u64 = 0x6b72_616b;
 use krakenclip::kreport_builder::make_kreport;
 use krakenclip::krk_parser::{collect_flat_taxons, parse_kraken2_report};
 use krakenclip::lineage::{krona_rows, mpa_rows, LineageOptions};
@@ -96,7 +99,7 @@ fn benchmark_abundance_and_biom(c: &mut Criterion) {
     let mut reports = Vec::new();
     for idx in 0..8 {
         let path = directory.path().join(format!("sample_{idx}.txt"));
-        generate_data(path.to_str().unwrap(), 20_000, "dense").unwrap();
+        generate_data_with_seed(path.to_str().unwrap(), 20_000, "dense", Some(BENCH_SEED)).unwrap();
         reports.push(path);
     }
 
@@ -126,7 +129,7 @@ fn benchmark_abundance_and_biom(c: &mut Criterion) {
     });
 
     let large = directory.path().join("large_report.txt");
-    generate_data(large.to_str().unwrap(), 100_000, "dense").unwrap();
+    generate_data_with_seed(large.to_str().unwrap(), 100_000, "dense", Some(BENCH_SEED)).unwrap();
     let rows = collect_flat_taxons(large.to_str().unwrap(), None).unwrap();
     c.bench_function("mpa lineage export 100k nodes", |b| {
         b.iter(|| black_box(mpa_rows(black_box(&rows), LineageOptions::default()).len()))
@@ -139,7 +142,13 @@ fn benchmark_abundance_and_biom(c: &mut Criterion) {
 fn benchmark_new_features(c: &mut Criterion) {
     let directory = tempdir().unwrap();
     let bracken = directory.path().join("sample.bracken");
-    generate_data(bracken.to_str().unwrap(), 100_000, "bracken").unwrap();
+    generate_data_with_seed(
+        bracken.to_str().unwrap(),
+        100_000,
+        "bracken",
+        Some(BENCH_SEED),
+    )
+    .unwrap();
     let records = parse_bracken_file(bracken.to_str().unwrap()).unwrap();
     c.bench_function("bracken filter 100k rows", |b| {
         b.iter(|| {
@@ -159,7 +168,8 @@ fn benchmark_new_features(c: &mut Criterion) {
     let mut bracken_files = Vec::new();
     for idx in 0..8 {
         let path = directory.path().join(format!("b{idx}.bracken"));
-        generate_data(path.to_str().unwrap(), 5_000, "bracken").unwrap();
+        generate_data_with_seed(path.to_str().unwrap(), 5_000, "bracken", Some(BENCH_SEED))
+            .unwrap();
         bracken_files.push(path);
     }
     let samples: Vec<_> = bracken_files
@@ -176,7 +186,7 @@ fn benchmark_new_features(c: &mut Criterion) {
     let mut reports = Vec::new();
     for idx in 0..16 {
         let path = directory.path().join(format!("c{idx}.txt"));
-        generate_data(path.to_str().unwrap(), 20_000, "dense").unwrap();
+        generate_data_with_seed(path.to_str().unwrap(), 20_000, "dense", Some(BENCH_SEED)).unwrap();
         reports.push(path.to_string_lossy().to_string());
     }
     let combined = directory.path().join("combined.txt");
@@ -192,7 +202,7 @@ fn benchmark_new_features(c: &mut Criterion) {
     });
 
     let log = directory.path().join("reads.log");
-    generate_data(log.to_str().unwrap(), 1_000_000, "log").unwrap();
+    generate_data_with_seed(log.to_str().unwrap(), 1_000_000, "log", Some(BENCH_SEED)).unwrap();
     let taxonomy = directory.path().join("tax.txt");
     write_mini_taxonomy(&taxonomy);
     let made = directory.path().join("made.kreport");

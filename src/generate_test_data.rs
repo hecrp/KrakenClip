@@ -1,4 +1,5 @@
-use rand::RngExt;
+use rand::rngs::StdRng;
+use rand::{RngExt, SeedableRng};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::time::Instant;
@@ -10,6 +11,13 @@ pub struct GeneratorParams {
     pub max_depth: usize,
     pub max_children: usize,
     pub max_fragments: u64,
+    /// Seed for reproducible output; `None` draws a random one.
+    pub seed: Option<u64>,
+}
+
+/// Seeded generator: the same seed always produces the same file.
+fn make_rng(seed: Option<u64>) -> StdRng {
+    StdRng::seed_from_u64(seed.unwrap_or_else(rand::random))
 }
 
 impl Default for GeneratorParams {
@@ -20,24 +28,37 @@ impl Default for GeneratorParams {
             max_depth: 30,
             max_children: 50,
             max_fragments: 10_000_000,
+            seed: None,
         }
     }
 }
 
+/// Generate random test data of the given type.
 pub fn generate_data(
     output_file: &str,
     num_lines: usize,
     data_type: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    generate_data_with_seed(output_file, num_lines, data_type, None)
+}
+
+/// Generate test data; with a seed the output is reproducible.
+pub fn generate_data_with_seed(
+    output_file: &str,
+    num_lines: usize,
+    data_type: &str,
+    seed: Option<u64>,
+) -> Result<(), Box<dyn std::error::Error>> {
     match data_type {
-        "bracken" => return generate_bracken_data(output_file, num_lines),
-        "log" => return generate_log_data(output_file, num_lines),
+        "bracken" => return generate_bracken_data(output_file, num_lines, seed),
+        "log" => return generate_log_data(output_file, num_lines, seed),
         _ => {}
     }
 
     let mut params = GeneratorParams {
         output_file: output_file.to_string(),
         num_lines,
+        seed,
         ..Default::default()
     };
 
@@ -69,8 +90,10 @@ pub fn generate_data(
             params.max_fragments = 1_000_000;
         }
         "random" => {
-            // Random distribution
-            let mut rng = rand::rng();
+            // Random distribution. Derive a distinct seed for the tree so
+            // these draws do not repeat its first values.
+            let mut rng = make_rng(seed);
+            params.seed = Some(rng.random());
             params.max_depth = rng.random_range(5..40);
             params.max_children = rng.random_range(3..80);
             params.max_fragments = rng.random_range(1_000_000..50_000_000);
@@ -141,7 +164,7 @@ pub fn generate_test_data(params: &GeneratorParams) -> Result<(), Box<dyn std::e
     )?;
 
     // Generate and distribute fragments among children
-    let mut rng = rand::rng();
+    let mut rng = make_rng(params.seed);
     let child_fragments = max_fragments - total_fragments;
     let mut remaining_lines = params.num_lines - 2;
 
@@ -171,8 +194,7 @@ struct WeightedDistribution {
 }
 
 impl WeightedDistribution {
-    fn new(count: usize) -> Self {
-        let mut rng = rand::rng();
+    fn new<R: RngExt>(count: usize, rng: &mut R) -> Self {
         let mut weights = Vec::with_capacity(count);
         let mut total = 0.0;
 
@@ -220,7 +242,7 @@ fn distribute_fragments<R: RngExt>(
     }
 
     // Create weighted distribution for fragment allocation
-    let distribution = WeightedDistribution::new(num_children);
+    let distribution = WeightedDistribution::new(num_children, rng);
 
     // Assign fragments proportionally in O(children), not O(fragments).
     let mut child_fragments = vec![0_u64; num_children];
@@ -271,7 +293,7 @@ fn distribute_fragments<R: RngExt>(
 
         let percentage = (fragments_this_child as f64 / fragments as f64) * 100.0;
         let name = format!("taxon_{}", taxid);
-        let indent = "  ".repeat(depth);
+        let indent = Indent(depth);
 
         // Write the child's line
         writeln!(
@@ -309,6 +331,7 @@ fn distribute_fragments<R: RngExt>(
 fn generate_bracken_data(
     output_file: &str,
     num_lines: usize,
+    seed: Option<u64>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let file = File::create(output_file)?;
     let mut writer = BufWriter::new(file);
@@ -316,7 +339,7 @@ fn generate_bracken_data(
         writer,
         "name\ttaxonomy_id\ttaxonomy_lvl\tkraken_assigned_reads\tadded_reads\tnew_est_reads\tfraction_total_reads"
     )?;
-    let mut rng = rand::rng();
+    let mut rng = make_rng(seed);
     let mut total = 0_u64;
     let mut rows = Vec::with_capacity(num_lines);
     for i in 0..num_lines {
@@ -339,10 +362,11 @@ fn generate_bracken_data(
 fn generate_log_data(
     output_file: &str,
     num_lines: usize,
+    seed: Option<u64>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let file = File::create(output_file)?;
     let mut writer = BufWriter::new(file);
-    let mut rng = rand::rng();
+    let mut rng = make_rng(seed);
     for i in 0..num_lines {
         let taxid = if i % 17 == 0 {
             0
@@ -372,7 +396,38 @@ pub fn run_generator(
         max_depth,
         max_children,
         max_fragments,
+        seed: None,
     };
 
     generate_test_data(&params)
+}
+
+/// Kraken report name indentation (two spaces per level), without allocating.
+struct Indent(usize);
+
+impl std::fmt::Display for Indent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:width$}", "", width = self.0 * 2)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seeded_generation_is_reproducible() {
+        let directory = tempfile::tempdir().unwrap();
+        for data_type in ["dense", "random", "bracken", "log"] {
+            let read = |name: &str, seed| {
+                let path = directory.path().join(name);
+                let path = path.to_str().unwrap();
+                generate_data_with_seed(path, 300, data_type, Some(seed)).unwrap();
+                std::fs::read(path).unwrap()
+            };
+            let first = read("a", 7);
+            assert_eq!(first, read("b", 7), "{data_type}");
+            assert_ne!(first, read("c", 8), "{data_type}");
+        }
+    }
 }

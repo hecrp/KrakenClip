@@ -212,6 +212,9 @@ struct GenerateTestDataArgs {
     lines: usize,
     #[arg(short, long)]
     r#type: String,
+    /// Seed for reproducible data (random when omitted)
+    #[arg(long)]
+    seed: Option<u64>,
 }
 
 pub fn run_cli() {
@@ -724,7 +727,7 @@ fn run_make_kreport(args: MakeKreportArgs) -> Result<(), Box<dyn Error>> {
 }
 
 fn run_generate_test_data(args: GenerateTestDataArgs) -> Result<(), Box<dyn Error>> {
-    generate_test_data::generate_data(&args.output, args.lines, &args.r#type)?;
+    generate_test_data::generate_data_with_seed(&args.output, args.lines, &args.r#type, args.seed)?;
     println!("Test data generated successfully");
     Ok(())
 }
