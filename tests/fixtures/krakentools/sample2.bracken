@@ -1,0 +1,7 @@
+name	taxonomy_id	taxonomy_lvl	kraken_assigned_reads	added_reads	new_est_reads	fraction_total_reads
+Homo sapiens	9606	S	50	0	50	0.54348
+Escherichia coli	562	S	12	2	14	0.15217
+Salmonella enterica	28901	S	12	1	13	0.14130
+Staphylococcus aureus	1280	S	7	0	7	0.07609
+Bacillus subtilis	1423	S	7	0	7	0.07609
+Escherichia virus Lambda	10710	S	1	0	1	0.01087

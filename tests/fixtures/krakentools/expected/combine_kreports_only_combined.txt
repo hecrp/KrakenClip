@@ -1,0 +1,41 @@
+#Number of Samples: 2
+#Total Number of Reads: 290
+#S1	sample1.kreport
+#S2	sample2_minimizer.kreport
+#perc	tot_all	tot_lvl	lvl_type	taxid	name
+21.0345	61	61	U	0	unclassified
+78.9655	229	8	R	1	root
+72.4138	210	1	R1	131567	  cellular organisms
+49.6552	144	10	D	2	    Bacteria
+32.7586	95	1	P	1224	      Proteobacteria
+32.4138	94	3	C	1236	        Gammaproteobacteria
+31.3793	91	0	O	91347	          Enterobacterales
+31.3793	91	2	F	543	            Enterobacteriaceae
+19.6552	57	5	G	561	              Escherichia
+17.9310	52	42	S	562	                Escherichia coli
+3.4483	10	10	S1	83333	                  Escherichia coli K-12
+11.0345	32	0	G	590	              Salmonella
+11.0345	32	32	S	28901	                Salmonella enterica
+13.4483	39	0	P	1239	      Firmicutes
+13.4483	39	0	C	91061	        Bacilli
+13.4483	39	0	O	1385	          Bacillales
+11.0345	32	0	F	90964	            Staphylococcaceae
+11.0345	32	0	G	1279	              Staphylococcus
+11.0345	32	32	S	1280	                Staphylococcus aureus
+2.4138	7	0	F	186817	            Bacillaceae
+2.4138	7	0	G	1386	              Bacillus
+2.4138	7	7	S	1423	                Bacillus subtilis
+22.4138	65	0	D	2759	    Eukaryota
+22.4138	65	0	K	33208	      Metazoa
+22.4138	65	0	P	7711	        Chordata
+22.4138	65	0	C	40674	          Mammalia
+22.4138	65	0	O	9443	            Primates
+22.4138	65	0	F	9604	              Hominidae
+22.4138	65	0	G	9605	                Homo
+22.4138	65	65	S	9606	                  Homo sapiens
+3.7931	11	0	D	10239	  Viruses
+3.7931	11	2	D1	2731341	    Duplodnaviria
+3.1034	9	0	O	28883	      Caudovirales
+3.1034	9	0	F	10699	        Siphoviridae
+3.1034	9	0	G	186765	          Lambdavirus
+3.1034	9	9	S	10710	            Escherichia virus Lambda

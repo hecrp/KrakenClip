@@ -335,7 +335,8 @@ fn combine_kreports_and_mpa_formats() {
     let contents = fs::read_to_string(combined).unwrap();
     assert!(contents.contains("Species alpha"));
     assert!(contents.contains("tot_all"));
-    assert!(contents.contains("report_a_all"));
+    assert!(contents.contains("S1_all"));
+    assert!(contents.contains("#S2\t"));
 
     let only = directory.path().join("only.txt");
     let output = run(&[
@@ -373,7 +374,7 @@ fn combine_kreports_and_mpa_formats() {
     ]);
     assert!(output.status.success(), "{:?}", output.stderr);
     let krona_text = fs::read_to_string(krona).unwrap();
-    assert!(krona_text.contains("400\troot\tBacteria\tSpecies alpha"));
+    assert!(krona_text.contains("400\tk__Bacteria\ts__Species_alpha"));
 }
 
 #[test]
@@ -676,7 +677,7 @@ fn mpa_header_is_optional_for_single_reports() {
     assert!(output.status.success(), "{:?}", output.stderr);
     assert!(fs::read_to_string(&with_header)
         .unwrap()
-        .starts_with("#Classification\treport_a\n"));
+        .starts_with("#Classification\treport_a.txt\n"));
 
     let merged = directory.path().join("merged.mpa");
     let output = run(&[
@@ -691,7 +692,7 @@ fn mpa_header_is_optional_for_single_reports() {
     assert!(output.status.success(), "{:?}", output.stderr);
     assert!(fs::read_to_string(&merged)
         .unwrap()
-        .starts_with("#Classification\treport_a\treport_b\n"));
+        .starts_with("#Classification\treport_a.txt\treport_b.txt\n"));
 }
 
 #[test]
@@ -714,7 +715,7 @@ fn krona_never_moves_reads_to_unrelated_taxa() {
     assert!(output.status.success(), "{:?}", output.stderr);
     assert_eq!(
         fs::read_to_string(krona).unwrap(),
-        "50\troot\tBacteria\tPhylumA\n50\troot\tBacteria\tPhylumB\tSpeciesB\n"
+        "0\tk__Bacteria\n50\tk__Bacteria\tp__PhylumA\n0\tk__Bacteria\tp__PhylumB\n50\tk__Bacteria\tp__PhylumB\ts__SpeciesB\n"
     );
 }
 
@@ -745,17 +746,22 @@ fn make_kreport_keeps_unknown_taxids_and_skips_empty_taxa() {
     assert!(String::from_utf8(output.stderr).unwrap().contains("999"));
     assert_eq!(
         fs::read_to_string(out).unwrap(),
-        "20.00\t1\t1\tU\t0\tunclassified\n\
-         80.00\t4\t0\tR\t1\troot\n\
-         60.00\t3\t0\tD\t2\t  Bacteria\n\
-         40.00\t2\t2\tS\t5\t    Sp beta\n\
-         20.00\t1\t1\tS\t3\t    Sp alpha\n\
-         20.00\t1\t1\t-\t999\t  taxid_999\n"
+        concat!(
+            " 20.00\t1\t1\tU\t0\tunclassified\n",
+            " 80.00\t4\t0\tR\t1\troot\n",
+            " 60.00\t3\t0\tD\t2\t  Bacteria\n",
+            " 40.00\t2\t2\tS\t5\t    Sp beta\n",
+            " 20.00\t1\t1\tS\t3\t    Sp alpha\n",
+            " 20.00\t1\t1\t-\t999\t  taxid_999\n",
+        )
     );
 }
 
 #[test]
-fn beta_diversity_kreport_level_ignores_subranks() {
+fn beta_diversity_kreport_level_uses_direct_reads_of_rank_prefix() {
+    // KrakenTools beta_diversity.py compares direct reads of every taxon whose
+    // rank starts with the level, so species A (50 direct) and its strain A1
+    // (50 direct) are separate categories: BC = 1 - 2*50/200 = 0.5.
     let directory = tempdir().unwrap();
     let with_strain = write_file(
         directory.path(),
@@ -783,7 +789,7 @@ fn beta_diversity_kreport_level_ignores_subranks() {
     assert!(output.status.success(), "{:?}", output.stderr);
     assert_eq!(
         fs::read_to_string(out).unwrap(),
-        "sample\ta\tb\na\t0.000\t0.000\nb\t0.000\t0.000\n"
+        "sample\ta\tb\na\t0.000\t0.500\nb\t0.500\t0.000\n"
     );
 }
 

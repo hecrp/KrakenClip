@@ -131,12 +131,16 @@ struct CombineKreportsArgs {
     input: Vec<String>,
     #[arg(short, long)]
     output: String,
+    /// Comma-separated sample names (default: S1, S2, ...)
     #[arg(long = "sample-names", value_delimiter = ',')]
     sample_names: Vec<String>,
-    #[arg(long = "display-headers")]
+    /// Write the header lines (default; kept for KrakenTools compatibility)
+    #[arg(long = "display-headers", conflicts_with = "no_headers")]
     display_headers: bool,
+    /// Do not write the header lines
     #[arg(long = "no-headers")]
     no_headers: bool,
+    /// Only write the combined columns, not one pair per sample
     #[arg(long = "only-combined")]
     only_combined: bool,
 }
@@ -155,10 +159,16 @@ struct FilterBrackenArgs {
 
 #[derive(Args)]
 struct AlphaDiversityArgs {
-    #[arg(short, long)]
+    #[arg(short, long, visible_alias = "filename", short_alias = 'f')]
     input: String,
-    /// Alpha metric: shannon, berger-parker, simpson, inverse-simpson, fisher
-    #[arg(long = "type", default_value = "shannon")]
+    /// Alpha metric: shannon (Sh), berger-parker (BP), simpson (Si),
+    /// inverse-simpson (ISi) or fisher (F)
+    #[arg(
+        long = "type",
+        visible_alias = "alpha",
+        short_alias = 'a',
+        default_value = "shannon"
+    )]
     metric: String,
 }
 
@@ -171,10 +181,10 @@ struct BetaDiversityArgs {
     /// Input type: bracken, kreport, or tsv
     #[arg(long = "type", default_value = "bracken")]
     input_type: String,
-    /// Rank code for kreport inputs (e.g. S, G). With a level, the clade reads
-    /// of taxa at exactly that rank are compared; without one, the direct reads
-    /// of every classified taxon are used.
-    #[arg(long)]
+    /// Taxonomy level for bracken/kreport inputs (e.g. S, G, F, O or all).
+    /// As in KrakenTools, rows whose rank code starts with the level are kept
+    /// (S also keeps S1) and kreports are compared on direct reads.
+    #[arg(long, short = 'l')]
     level: Option<String>,
     /// Category,count columns for generic TSV inputs
     #[arg(long = "cols", default_value = "0,1")]
@@ -484,6 +494,10 @@ fn run_abundance_matrix(args: AbundanceMatrixArgs) -> Result<(), Box<dyn Error>>
         display_header: args.display_header,
     };
 
+    if matches!(args.format.as_str(), "mpa" | "krona") {
+        return run_lineage_export(&args, lineage_options);
+    }
+
     let mut used_sample_names = HashSet::new();
     let jobs: Vec<(String, String)> = args
         .input
@@ -516,26 +530,6 @@ fn run_abundance_matrix(args: AbundanceMatrixArgs) -> Result<(), Box<dyn Error>>
     let reports = parsed?;
 
     match args.format.as_str() {
-        "mpa" => {
-            lineage::write_combined_mpa(&reports, &args.output, lineage_options)?;
-            println!(
-                "MPA format output successfully generated in: {}",
-                args.output
-            );
-        }
-        "krona" => {
-            if reports.len() != 1 {
-                return Err(
-                    "Krona export currently supports a single input report (KrakenTools kreport2krona semantics)"
-                        .into(),
-                );
-            }
-            lineage::write_krona_file(&reports[0].1, &args.output, lineage_options)?;
-            println!(
-                "Krona format output successfully generated in: {}",
-                args.output
-            );
-        }
         "tsv" | "biom" => {
             let biom_matrix_type = match args.biom_matrix_type.as_str() {
                 "dense" => BiomMatrixType::Dense,
@@ -573,10 +567,54 @@ fn run_abundance_matrix(args: AbundanceMatrixArgs) -> Result<(), Box<dyn Error>>
     Ok(())
 }
 
+/// MPA / Krona exports, which follow KrakenTools and read reports line by line.
+/// Samples are named after the report file name, as kreport2mpa does.
+fn run_lineage_export(
+    args: &AbundanceMatrixArgs,
+    options: LineageOptions,
+) -> Result<(), Box<dyn Error>> {
+    if args.format == "krona" && args.input.len() != 1 {
+        return Err(
+            "Krona export supports a single input report (KrakenTools kreport2krona semantics)"
+                .into(),
+        );
+    }
+    let parsed: Result<Vec<_>, String> = args
+        .input
+        .par_iter()
+        .map(|file| {
+            let rows = krk_parser::collect_flat_taxons(file, None)
+                .map_err(|error| format!("Error parsing Kraken2 report file '{file}': {error}"))?;
+            let name = Path::new(file)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(file)
+                .to_string();
+            Ok((name, rows))
+        })
+        .collect();
+    let samples = parsed?;
+
+    if args.format == "mpa" {
+        lineage::write_mpa(&samples, &args.output, options)?;
+        println!(
+            "MPA format output successfully generated in: {}",
+            args.output
+        );
+    } else {
+        lineage::write_krona_file(&samples[0].1, &args.output, options)?;
+        println!(
+            "Krona format output successfully generated in: {}",
+            args.output
+        );
+    }
+    Ok(())
+}
+
 fn run_combine_kreports(args: CombineKreportsArgs) -> Result<(), Box<dyn Error>> {
+    let _ = args.display_headers;
     let options = CombineOptions {
         sample_names: args.sample_names,
-        display_headers: args.display_headers,
         no_headers: args.no_headers,
         only_combined: args.only_combined,
     };
@@ -627,7 +665,7 @@ fn run_beta_diversity(args: BetaDiversityArgs) -> Result<(), Box<dyn Error>> {
         .map(|(index, path)| {
             let name = default_sample_name(path, index);
             match args.input_type.as_str() {
-                "bracken" => load_sample_counts_bracken(path, &name)
+                "bracken" => load_sample_counts_bracken(path, &name, args.level.as_deref())
                     .map_err(|e| -> Box<dyn Error + Send + Sync> { e.to_string().into() }),
                 "kreport" => load_sample_counts_kreport(path, &name, args.level.as_deref())
                     .map_err(|e| -> Box<dyn Error + Send + Sync> { e.to_string().into() }),

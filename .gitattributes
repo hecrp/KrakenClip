@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Parity fixtures are compared byte for byte; keep LF line endings everywhere.
+tests/fixtures/** text eol=lf

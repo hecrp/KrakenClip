@@ -120,21 +120,23 @@ Supports gzip inputs/outputs, paired-end (`--sequence2/--output2`), hierarchy (`
 |--------|----------|
 | `tsv` | Taxon × sample matrix at a selected rank (`--level`) |
 | `biom` | BIOM 1.0.0 JSON; sparse by default (`--biom-matrix-type`) |
-| `mpa` | Full lineage paths (`d__Bacteria\|s__Escherichia_coli`), multi-sample merge by path |
-| `krona` | `direct_reads` + taxonomy path fragments (single report) |
+| `mpa` | `kreport2mpa.py` output (`d__Bacteria\|p__Proteobacteria\|...`); several reports are merged like `combine_mpa.py` |
+| `krona` | `kreport2krona.py` output (`k__Bacteria\tp__...`, direct reads; single report) |
 
 MPA/Krona options: `--intermediate-ranks`, `--percentages`, `--keep-spaces`, `--display-header`.
 
-A single-report MPA gets the `#Classification` header only with `--display-header`; merged tables always have it. In Krona output, the direct reads of hidden intermediate ranks are credited to their nearest visible ancestor.
+MPA and Krona output is byte-identical to KrakenTools (see [Testing](#testing)). A single-report MPA gets the `#Classification` header only with `--display-header`; a merged table always has it, with each sample named after its report file (what `combine_mpa.py` shows for tables written with `--display-header`). Non-traditional ranks (`R1`, `S1`, ...) become `x__` levels and are only written with `--intermediate-ranks`; in Krona their direct reads go to the nearest traditional ancestor.
 
 Reports with the 8-column `--report-minimizer-data` layout are accepted everywhere.
 
 ### `combine-kreports`
 
-- Default: multi-sample table with `tot_all`/`tot_lvl` and per-sample columns
-- `--only-combined`: classic aggregated kreport
-- `--sample-names`, `--display-headers`, `--no-headers`
-- Reports are parsed in parallel and emitted in taxonomic preorder
+Output is byte-identical to `combine_kreports.py`:
+
+- `#` header lines (sample count, total reads, one `#S1<TAB>file` line per report, column names); `--no-headers` drops them (`--display-headers` is the default)
+- `tot_all`/`tot_lvl` plus one `_all`/`_lvl` pair per sample; `--only-combined` keeps only the totals
+- `--sample-names a,b,...` replaces the default `S1`, `S2`, ...
+- Reports are parsed in parallel; the merged tree is emitted depth-first with children sorted by total clade reads
 
 ### `filter-bracken`
 
@@ -143,11 +145,11 @@ krakenclip filter-bracken --input sample.bracken --output filtered.bracken --inc
 krakenclip filter-bracken --input sample.bracken --output filtered.bracken --exclude 9606
 ```
 
-Recalculates `fraction_total_reads` over retained `new_est_reads` and sorts by abundance.
+Recalculates `fraction_total_reads` over retained `new_est_reads` and sorts by abundance (ties keep the input order), like `filter_bracken.out.py`.
 
 ### `alpha-diversity`
 
-Metrics: `shannon`, `berger-parker`, `simpson`, `inverse-simpson`, `fisher`.
+Metrics: `shannon`, `berger-parker`, `simpson`, `inverse-simpson`, `fisher` (or the KrakenTools codes `Sh`, `BP`, `Si`, `ISi`, `F`; `--alpha`/`-a` and `--filename`/`-f` are accepted as in `alpha_diversity.py`).
 
 ```bash
 krakenclip alpha-diversity --input sample.bracken --type shannon
@@ -163,7 +165,7 @@ krakenclip beta-diversity --input table.tsv --output beta.tsv --type tsv --cols 
 
 Samples are loaded in parallel; Bray–Curtis pairs are computed on the upper triangle.
 
-For kreports, `--level` compares the clade reads of taxa at exactly that rank (`S` does not include `S1`); without `--level`, the direct reads of every classified taxon are used.
+Values match `beta_diversity.py`: kreports are compared on direct reads, and `--level` (`S`, `G`, `F`, `O`, ... or `all`, the default) keeps the rows whose rank code starts with it (`S` also keeps `S1`), for kreports and Bracken tables. The matrix is written as a labelled TSV instead of KrakenTools' stdout layout.
 
 ### `make-kreport`
 
@@ -174,7 +176,7 @@ krakenclip make-kreport --log sample.kraken --taxonomy taxonomy.txt -o sample.kr
 krakenclip make-kreport --log sample.kraken --taxonomy taxonomy.txt -o sample.kreport --use-read-len
 ```
 
-Counts are aggregated from the log without storing read IDs. As in a default Kraken2 report, only taxa with reads are written and children are sorted by clade reads. Taxids missing from the taxonomy are reported under root with rank `-` and a warning.
+Counts are aggregated from the log without storing read IDs. The report is byte-identical to `make_kreport.py`: only taxa with reads, children sorted by clade reads, `%6.2f` percentages. Differences: taxids missing from the taxonomy are reported under root with rank `-` and a warning (KrakenTools aborts), and with `--use-read-len` percentages are relative to the total length (KrakenTools divides by the number of reads).
 
 ### `generate-test-data`
 
@@ -211,18 +213,18 @@ Public modules include `krk_parser`, `lineage`, `bracken`, `diversity`, `combine
 
 ## Compatibility with KrakenTools
 
-Implemented from public behavior of KrakenTools v1.2.1 (not by copying GPL code).
+Implemented from public behavior of KrakenTools (not by copying GPL code) and checked against real KrakenTools outputs: `tests/krakentools_parity.rs` compares KrakenClip with reference files produced by KrakenTools on the fixtures in `tests/fixtures/krakentools/`.
 
-| KrakenTools | KrakenClip | Notes |
+| KrakenTools | KrakenClip | Parity |
 |-------------|------------|-------|
-| `extract_kraken_reads.py` | `extract` | gzip, paired-end, `--max`; format preserved (not forced to FASTA) |
-| `kreport2mpa.py` / `combine_mpa.py` | `abundance-matrix --format mpa` | Full lineages; multi-sample merge by path |
-| `kreport2krona.py` | `abundance-matrix --format krona` | Direct reads + path; single report |
-| `combine_kreports.py` | `combine-kreports` | Multi-sample columns + `--only-combined` |
-| `filter_bracken_out.py` | `filter-bracken` | include/exclude + renormalized fractions |
-| `alpha_diversity.py` | `alpha-diversity` | Shannon/BP/Simpson/InvSimpson/Fisher |
-| `beta_diversity.py` | `beta-diversity` | Bray–Curtis for bracken/kreport/tsv |
-| `make_kreport.py` | `make-kreport` | Needs condensed taxonomy input |
+| `extract_kraken_reads.py` | `extract` | Identical records (single, paired, children/parents, exclude, `--max`). Input format is preserved instead of FASTA by default, i.e. like `--fastq-output` for FASTQ input; FASTA records are not re-wrapped at 60 columns |
+| `kreport2mpa.py` / `combine_mpa.py` | `abundance-matrix --format mpa` | Byte-identical |
+| `kreport2krona.py` | `abundance-matrix --format krona` | Byte-identical (single report) |
+| `combine_kreports.py` | `combine-kreports` | Byte-identical (`--sample-names` is comma-separated) |
+| `filter_bracken.out.py` | `filter-bracken` | Byte-identical (`--include`/`--exclude` are comma-separated) |
+| `alpha_diversity.py` | `alpha-diversity` | Same values (prints only the number); Fisher's alpha counts only taxa with reads |
+| `beta_diversity.py` | `beta-diversity` | Same values for bracken/kreport; also reads 8-column kreports, which KrakenTools misreads |
+| `make_kreport.py` | `make-kreport` | Byte-identical (see `make-kreport` for the two deliberate differences) |
 | `make_ktaxonomy.py` | — | Not implemented (offline DB tooling) |
 | `fix_unmapped.py` | — | Not implemented |
 
@@ -235,6 +237,12 @@ cargo bench --locked --no-run
 ```
 
 Fixtures under `tests/fixtures/` cover reports, logs, FASTA/FASTQ, Bracken, and condensed taxonomy.
+
+`tests/krakentools_parity.rs` runs every KrakenTools-equivalent command on `tests/fixtures/krakentools/` and compares the result with the output of the real KrakenTools scripts stored in `tests/fixtures/krakentools/expected/` (the KrakenTools commit is in `expected/KRAKENTOOLS_VERSION`). The fixtures include 6- and 8-column reports, intermediate ranks (`R1`, `D1`, `S1`, `K`) and sibling ties. To regenerate the references (needs Python with biopython, numpy and scipy):
+
+```bash
+KRAKENTOOLS_DIR=/path/to/KrakenTools PYTHON=python3 tests/krakentools/generate_expected.sh
+```
 
 ## License
 

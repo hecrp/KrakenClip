@@ -16,7 +16,7 @@ use krakenclip::diversity::{
 };
 use krakenclip::generate_test_data::generate_data;
 use krakenclip::kreport_builder::make_kreport;
-use krakenclip::krk_parser::parse_kraken2_report;
+use krakenclip::krk_parser::{collect_flat_taxons, parse_kraken2_report};
 use krakenclip::lineage::{krona_rows, mpa_rows, LineageOptions};
 use krakenclip::logkrk_parser::parse_kraken_output;
 use krakenclip::sequence_processor::process_sequence_files;
@@ -126,12 +126,12 @@ fn benchmark_abundance_and_biom(c: &mut Criterion) {
 
     let large = directory.path().join("large_report.txt");
     generate_data(large.to_str().unwrap(), 100_000, "dense").unwrap();
-    let (report, _) = parse_kraken2_report(large.to_str().unwrap()).unwrap();
+    let rows = collect_flat_taxons(large.to_str().unwrap(), None).unwrap();
     c.bench_function("mpa lineage export 100k nodes", |b| {
-        b.iter(|| black_box(mpa_rows(black_box(&report), LineageOptions::default()).len()))
+        b.iter(|| black_box(mpa_rows(black_box(&rows), LineageOptions::default()).len()))
     });
     c.bench_function("krona lineage export 100k nodes", |b| {
-        b.iter(|| black_box(krona_rows(black_box(&report), LineageOptions::default()).len()))
+        b.iter(|| black_box(krona_rows(black_box(&rows), LineageOptions::default()).len()))
     });
 }
 
@@ -165,7 +165,7 @@ fn benchmark_new_features(c: &mut Criterion) {
         .iter()
         .enumerate()
         .map(|(idx, path)| {
-            load_sample_counts_bracken(path.to_str().unwrap(), &format!("s{idx}")).unwrap()
+            load_sample_counts_bracken(path.to_str().unwrap(), &format!("s{idx}"), None).unwrap()
         })
         .collect();
     c.bench_function("beta bray-curtis 8 samples", |b| {

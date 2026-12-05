@@ -1,0 +1,6 @@
+name	taxonomy_id	taxonomy_lvl	kraken_assigned_reads	added_reads	new_est_reads	fraction_total_reads
+Escherichia coli	562	S	12	2	14	0.3333333333
+Salmonella enterica	28901	S	12	1	13	0.3095238095
+Staphylococcus aureus	1280	S	7	0	7	0.1666666667
+Bacillus subtilis	1423	S	7	0	7	0.1666666667
+Escherichia virus Lambda	10710	S	1	0	1	0.0238095238

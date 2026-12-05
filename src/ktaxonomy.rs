@@ -12,6 +12,7 @@ pub struct KTaxonomyNode {
     pub rank: String,
     pub level: usize,
     pub name: String,
+    /// Children in the order they appear in the taxonomy file.
     pub children: Vec<u32>,
 }
 
@@ -27,6 +28,8 @@ impl KTaxonomy {
         let mut reader = open_buf_reader(path)?;
         let mut line = Vec::new();
         let mut taxonomy = Self::default();
+        // File order, so children lists are deterministic and follow the file.
+        let mut order: Vec<(u32, u32)> = Vec::new();
 
         loop {
             line.clear();
@@ -53,6 +56,7 @@ impl KTaxonomy {
             let rank = parts[2].clone();
             let level = parts[3].parse::<usize>().unwrap_or(0);
             let name = parts[4].clone();
+            order.push((taxid, parent));
             taxonomy.nodes.insert(
                 taxid,
                 KTaxonomyNode {
@@ -66,12 +70,7 @@ impl KTaxonomy {
             );
         }
 
-        let parents: Vec<(u32, u32)> = taxonomy
-            .nodes
-            .values()
-            .map(|node| (node.taxid, node.parent))
-            .collect();
-        for (taxid, parent) in parents {
+        for (taxid, parent) in order {
             if taxid != parent {
                 if let Some(parent_node) = taxonomy.nodes.get_mut(&parent) {
                     parent_node.children.push(taxid);

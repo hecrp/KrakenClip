@@ -1,0 +1,35 @@
+1	|	1	|	R	|	0	|	root
+131567	|	1	|	R1	|	1	|	cellular organisms
+2	|	131567	|	D	|	2	|	Bacteria
+1224	|	2	|	P	|	3	|	Proteobacteria
+1236	|	1224	|	C	|	4	|	Gammaproteobacteria
+91347	|	1236	|	O	|	5	|	Enterobacterales
+543	|	91347	|	F	|	6	|	Enterobacteriaceae
+561	|	543	|	G	|	7	|	Escherichia
+562	|	561	|	S	|	8	|	Escherichia coli
+83333	|	562	|	S1	|	9	|	Escherichia coli K-12
+590	|	543	|	G	|	7	|	Salmonella
+28901	|	590	|	S	|	8	|	Salmonella enterica
+1239	|	2	|	P	|	3	|	Firmicutes
+91061	|	1239	|	C	|	4	|	Bacilli
+1385	|	91061	|	O	|	5	|	Bacillales
+90964	|	1385	|	F	|	6	|	Staphylococcaceae
+1279	|	90964	|	G	|	7	|	Staphylococcus
+1280	|	1279	|	S	|	8	|	Staphylococcus aureus
+186817	|	1385	|	F	|	6	|	Bacillaceae
+1386	|	186817	|	G	|	7	|	Bacillus
+1423	|	1386	|	S	|	8	|	Bacillus subtilis
+2759	|	131567	|	D	|	2	|	Eukaryota
+33208	|	2759	|	K	|	3	|	Metazoa
+7711	|	33208	|	P	|	4	|	Chordata
+40674	|	7711	|	C	|	5	|	Mammalia
+9443	|	40674	|	O	|	6	|	Primates
+9604	|	9443	|	F	|	7	|	Hominidae
+9605	|	9604	|	G	|	8	|	Homo
+9606	|	9605	|	S	|	9	|	Homo sapiens
+10239	|	1	|	D	|	1	|	Viruses
+2731341	|	10239	|	D1	|	2	|	Duplodnaviria
+28883	|	2731341	|	O	|	3	|	Caudovirales
+10699	|	28883	|	F	|	4	|	Siphoviridae
+186765	|	10699	|	G	|	5	|	Lambdavirus
+10710	|	186765	|	S	|	6	|	Escherichia virus Lambda

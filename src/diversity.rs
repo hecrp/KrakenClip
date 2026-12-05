@@ -29,7 +29,7 @@ impl AlphaMetric {
             "bp" | "berger-parker" | "berger_parker" => Some(Self::BergerParker),
             "si" | "simpson" => Some(Self::Simpson),
             "isi" | "inverse-simpson" | "inverse_simpson" => Some(Self::InverseSimpson),
-            "fisher" | "fisher-alpha" | "fisher_alpha" => Some(Self::Fisher),
+            "f" | "fisher" | "fisher-alpha" | "fisher_alpha" => Some(Self::Fisher),
             _ => None,
         }
     }
@@ -166,15 +166,32 @@ pub struct SampleCounts {
     pub total: u64,
 }
 
+/// Normalize a beta-diversity level: `None` and `all` keep every rank.
+fn level_prefix(level: Option<&str>) -> Option<&str> {
+    level.filter(|level| !level.eq_ignore_ascii_case("all"))
+}
+
+/// Load per-taxon `new_est_reads` from a Bracken table for beta diversity.
+///
+/// As in KrakenTools `beta_diversity.py`, a `level` keeps the rows whose
+/// `taxonomy_lvl` starts with it, and rows without reads are ignored.
 pub fn load_sample_counts_bracken(
     path: &str,
     sample_name: &str,
+    level: Option<&str>,
 ) -> Result<SampleCounts, Box<dyn Error>> {
+    let level = level_prefix(level);
     let records = parse_bracken_file(path)?;
     let mut counts = HashMap::new();
     let mut total = 0_u64;
     for record in records {
-        counts.insert(record.taxonomy_id, record.new_est_reads);
+        if record.new_est_reads == 0
+            || level.is_some_and(|level| !record.taxonomy_lvl.starts_with(level))
+        {
+            continue;
+        }
+        let count = counts.entry(record.taxonomy_id).or_insert(0_u64);
+        *count = count.saturating_add(record.new_est_reads);
         total = total.saturating_add(record.new_est_reads);
     }
     Ok(SampleCounts {
@@ -186,33 +203,26 @@ pub fn load_sample_counts_bracken(
 
 /// Load per-taxon counts from a Kraken report for beta diversity.
 ///
-/// With a `level`, every taxon at exactly that rank contributes its clade
-/// reads (the reads classified at that rank or below). Without one, every
-/// classified taxon contributes its direct reads, so each read is counted
-/// exactly once. Unclassified reads are never counted.
+/// Follows KrakenTools `beta_diversity.py --type kreport`: every taxon
+/// contributes its direct reads (so each read is counted once), and a `level`
+/// keeps the taxa whose rank code starts with it (`S` also keeps `S1`, `S2`).
+/// Without a level (or with `all`), every row is used, unclassified included.
 pub fn load_sample_counts_kreport(
     path: &str,
     sample_name: &str,
     level: Option<&str>,
 ) -> Result<SampleCounts, Box<dyn Error>> {
-    let rows = collect_flat_taxons(path, level)?;
+    let level = level_prefix(level);
+    let rows = collect_flat_taxons(path, None)?;
     let mut counts = HashMap::new();
     let mut total = 0_u64;
     for row in rows {
-        if row.rank == "U" {
-            continue;
-        }
-        let value = if level.is_some() {
-            row.clade_reads
-        } else {
-            row.direct_reads
-        };
-        if value == 0 {
+        if row.direct_reads == 0 || level.is_some_and(|level| !row.rank.starts_with(level)) {
             continue;
         }
         let count = counts.entry(row.taxid).or_insert(0_u64);
-        *count = count.saturating_add(value);
-        total = total.saturating_add(value);
+        *count = count.saturating_add(row.direct_reads);
+        total = total.saturating_add(row.direct_reads);
     }
     Ok(SampleCounts {
         name: sample_name.to_string(),
@@ -367,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn kreport_counts_use_clade_reads_at_exact_level() {
+    fn kreport_counts_use_direct_reads_and_rank_prefix() {
         let mut report = tempfile::NamedTempFile::new().unwrap();
         std::io::Write::write_all(
             &mut report,
@@ -377,12 +387,14 @@ mod tests {
         let path = report.path().to_str().unwrap();
 
         let species = load_sample_counts_kreport(path, "x", Some("S")).unwrap();
-        assert_eq!(species.counts, HashMap::from([(3, 95)]));
+        assert_eq!(species.counts, HashMap::from([(3, 15), (4, 80)]));
         assert_eq!(species.total, 95);
 
-        let all = load_sample_counts_kreport(path, "x", None).unwrap();
-        assert_eq!(all.counts, HashMap::from([(3, 15), (4, 80)]));
-        assert_eq!(all.total, 95);
+        let all = load_sample_counts_kreport(path, "x", Some("all")).unwrap();
+        assert_eq!(all.counts, HashMap::from([(0, 5), (3, 15), (4, 80)]));
+        assert_eq!(all.total, 100);
+        let unset = load_sample_counts_kreport(path, "x", None).unwrap();
+        assert_eq!(unset.counts, all.counts);
     }
 
     #[test]

@@ -1,15 +1,25 @@
+//! MPA (MetaPhlAn-style) and Krona exports of Kraken reports.
+//!
+//! Both work line by line on the report, like KrakenTools `kreport2mpa.py`,
+//! `combine_mpa.py` and `kreport2krona.py`, and produce the same output.
+
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 
-use crate::krk_parser::{KrakenReport, TaxonEntry};
+use crate::krk_parser::FlatTaxon;
 
 const BUFFER_SIZE: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 pub struct LineageOptions {
+    /// Also emit (and keep in paths) non-traditional ranks as `x__` levels.
     pub intermediate_ranks: bool,
+    /// MPA values are report percentages instead of clade reads.
     pub use_percentages: bool,
+    /// MPA names have spaces replaced with `_` (Krona always replaces them).
     pub replace_spaces: bool,
+    /// Single-report MPA gets a `#Classification` header line.
     pub display_header: bool,
 }
 
@@ -27,7 +37,9 @@ impl Default for LineageOptions {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MpaRow {
     pub path: String,
-    pub value: f64,
+    /// Value exactly as written: clade reads, or the percentage formatted the
+    /// way Python prints a float.
+    pub value: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -36,200 +48,211 @@ pub struct KronaRow {
     pub path: Vec<String>,
 }
 
-fn is_standard_rank(rank: &str) -> bool {
-    matches!(
-        rank.chars().next(),
-        Some('U' | 'R' | 'D' | 'K' | 'P' | 'C' | 'O' | 'F' | 'G' | 'S')
-    ) && (rank.len() == 1
-        || (rank.starts_with('S') && rank.chars().nth(1).is_some_and(|c| c.is_ascii_digit()))
-        || (rank.starts_with('G') && rank.chars().nth(1).is_some_and(|c| c.is_ascii_digit())))
+/// Ranks that kreport2mpa keeps by default.
+const MPA_MAIN_RANKS: [&str; 9] = ["R", "K", "D", "P", "C", "O", "F", "G", "S"];
+/// Ranks that kreport2krona keeps by default (kingdom and root are not).
+const KRONA_MAIN_RANKS: [&str; 7] = ["D", "P", "C", "O", "F", "G", "S"];
+
+/// Tracks the ancestors of the current report line from its indentation,
+/// as KrakenTools does with `curr_path` / `prev_lvl_num`.
+struct LineagePath {
+    tokens: Vec<String>,
+    previous_depth: Option<usize>,
 }
 
-fn mpa_prefix(rank: &str) -> String {
-    match rank.chars().next().unwrap_or('x') {
-        'U' => "u".to_string(),
-        'R' => "r".to_string(),
-        'D' | 'K' => "d".to_string(),
-        'P' => "p".to_string(),
-        'C' => "c".to_string(),
-        'O' => "o".to_string(),
-        'F' => "f".to_string(),
-        'G' => "g".to_string(),
-        'S' => {
-            if rank.len() > 1 {
-                format!("s{}", &rank[1..])
-            } else {
-                "s".to_string()
-            }
+impl LineagePath {
+    fn new() -> Self {
+        Self {
+            tokens: Vec::new(),
+            previous_depth: None,
         }
-        _ => "x".to_string(),
     }
-}
 
-fn format_name(name: &str, replace_spaces: bool) -> String {
-    if replace_spaces {
-        name.replace(' ', "_")
-    } else {
-        name.to_string()
-    }
-}
-
-fn lineage_token(rank: &str, name: &str, replace_spaces: bool) -> String {
-    format!(
-        "{}__{}",
-        mpa_prefix(rank),
-        format_name(name, replace_spaces)
-    )
-}
-
-/// Build KrakenTools-compatible MPA rows for one report.
-pub fn mpa_rows(report: &KrakenReport, options: LineageOptions) -> Vec<MpaRow> {
-    let mut rows = Vec::new();
-    let mut stack: Vec<String> = Vec::new();
-
-    if let Some(ref unclassified) = report.unclassified {
-        walk_mpa(unclassified, &mut stack, options, &mut rows);
-    }
-    walk_mpa(&report.root, &mut stack, options, &mut rows);
-    rows
-}
-
-fn walk_mpa(
-    node: &TaxonEntry,
-    stack: &mut Vec<String>,
-    options: LineageOptions,
-    rows: &mut Vec<MpaRow>,
-) {
-    // Root is traversed for structure but omitted from MetaPhlAn-style paths.
-    let include = node.rank != "R"
-        && (options.intermediate_ranks || is_standard_rank(&node.rank) || node.rank == "U");
-    let pushed = if include {
-        let token = lineage_token(&node.rank, &node.name, options.replace_spaces);
-        stack.push(token);
-        true
-    } else {
-        false
-    };
-
-    if include {
-        let value = if options.use_percentages {
-            node.percentage as f64
-        } else {
-            node.clade_reads as f64
+    /// Pop back to the parent of a line at `depth`. Returns false for the
+    /// first line, which has no parent.
+    fn enter(&mut self, depth: usize) -> bool {
+        let Some(previous) = self.previous_depth else {
+            return false;
         };
-        rows.push(MpaRow {
-            path: stack.join("|"),
-            value,
-        });
+        let mut previous = previous as isize;
+        while (depth as isize) < previous + 1 && !self.tokens.is_empty() {
+            previous -= 1;
+            self.tokens.pop();
+        }
+        true
     }
 
-    for child in &node.children {
-        walk_mpa(child, stack, options, rows);
-    }
-
-    if pushed {
-        stack.pop();
+    fn push(&mut self, token: String, depth: usize) {
+        self.tokens.push(token);
+        self.previous_depth = Some(depth);
     }
 }
 
-/// Build KrakenTools-compatible Krona rows for one report.
-///
-/// Rows carry direct reads. When intermediate ranks are hidden, the direct
-/// reads of a hidden taxon are credited to its nearest visible ancestor, so
-/// no reads are lost and none are attributed to an unrelated taxon.
-pub fn krona_rows(report: &KrakenReport, options: LineageOptions) -> Vec<KronaRow> {
-    let mut rows = Vec::new();
-    let mut keep_empty = Vec::new();
-    let mut stack: Vec<String> = Vec::new();
+fn is_intermediate(token: &str) -> bool {
+    token.starts_with('x')
+}
 
-    if let Some(ref unclassified) = report.unclassified {
-        walk_krona(
-            unclassified,
-            &mut stack,
-            options,
-            None,
-            &mut rows,
-            &mut keep_empty,
-        );
+fn mpa_token(row: &FlatTaxon, replace_spaces: bool) -> String {
+    let prefix = if MPA_MAIN_RANKS.contains(&row.rank.as_str()) {
+        row.rank.to_ascii_lowercase()
+    } else {
+        "x".to_string()
+    };
+    let name = if replace_spaces {
+        row.name.replace(' ', "_")
+    } else {
+        row.name.clone()
+    };
+    format!("{prefix}__{name}")
+}
+
+/// Format a float the way Python's `str(float)` does for report percentages.
+fn python_float(value: f64) -> String {
+    if value.is_finite() && value.fract() == 0.0 && value.abs() < 1e16 {
+        format!("{value:.1}")
+    } else {
+        format!("{value}")
     }
-    walk_krona(
-        &report.root,
-        &mut stack,
-        options,
-        None,
-        &mut rows,
-        &mut keep_empty,
-    );
+}
 
-    rows.into_iter()
-        .zip(keep_empty)
-        .filter(|(row, keep_empty)| row.count > 0 || *keep_empty)
-        .map(|(row, _)| row)
+/// Build kreport2mpa rows for one report.
+pub fn mpa_rows(rows: &[FlatTaxon], options: LineageOptions) -> Vec<MpaRow> {
+    let mut output = Vec::new();
+    let mut path = LineagePath::new();
+    for row in rows {
+        if row.rank == "U" {
+            continue;
+        }
+        let token = mpa_token(row, options.replace_spaces);
+        if path.enter(row.depth) && (options.intermediate_ranks || !is_intermediate(&token)) {
+            let mut full = String::new();
+            for ancestor in &path.tokens {
+                if (options.intermediate_ranks || !is_intermediate(ancestor))
+                    && !ancestor.starts_with('r')
+                {
+                    full.push_str(ancestor);
+                    full.push('|');
+                }
+            }
+            full.push_str(&token);
+            let value = if options.use_percentages {
+                python_float(row.percentage)
+            } else {
+                row.clade_reads.to_string()
+            };
+            output.push(MpaRow { path: full, value });
+        }
+        path.push(token, row.depth);
+    }
+    output
+}
+
+fn krona_token(row: &FlatTaxon) -> String {
+    let prefix = match row.rank.as_str() {
+        "D" => "k".to_string(),
+        rank if KRONA_MAIN_RANKS.contains(&rank) => rank.to_ascii_lowercase(),
+        _ => "x".to_string(),
+    };
+    format!("{prefix}__{}", row.name.replace(' ', "_"))
+}
+
+/// Build kreport2krona rows for one report.
+///
+/// Rows carry direct reads. By default only traditional ranks are written and
+/// the direct reads of other ranks are credited to their nearest traditional
+/// ancestor; with `intermediate_ranks` every line is written as is.
+pub fn krona_rows(rows: &[FlatTaxon], options: LineageOptions) -> Vec<KronaRow> {
+    if options.intermediate_ranks {
+        krona_rows_all(rows)
+    } else {
+        krona_rows_main(rows)
+    }
+}
+
+fn krona_rows_all(rows: &[FlatTaxon]) -> Vec<KronaRow> {
+    let mut output = Vec::with_capacity(rows.len());
+    let mut path = LineagePath::new();
+    for row in rows {
+        if row.rank == "U" {
+            output.push(KronaRow {
+                count: row.direct_reads,
+                path: vec!["Unclassified".to_string()],
+            });
+            continue;
+        }
+        let token = krona_token(row);
+        let mut full: Vec<String> = Vec::new();
+        if path.enter(row.depth) {
+            full.extend(path.tokens.iter().filter(|t| !t.starts_with('r')).cloned());
+        }
+        full.push(token.clone());
+        output.push(KronaRow {
+            count: row.direct_reads,
+            path: full,
+        });
+        path.push(token, row.depth);
+    }
+    output
+}
+
+fn krona_rows_main(rows: &[FlatTaxon]) -> Vec<KronaRow> {
+    const UNCLASSIFIED: &str = "Unclassified";
+    // KrakenTools keys reads by the path's last token.
+    let mut reads: HashMap<String, u64> = HashMap::new();
+    let mut paths: Vec<Vec<String>> = Vec::new();
+    let mut path = LineagePath::new();
+
+    for row in rows {
+        if row.rank == "U" {
+            reads.insert(UNCLASSIFIED.to_string(), row.direct_reads);
+            paths.push(vec![UNCLASSIFIED.to_string()]);
+            continue;
+        }
+        let token = krona_token(row);
+        let first = !path.enter(row.depth);
+        path.push(token.clone(), row.depth);
+
+        if is_intermediate(&token) {
+            if !first {
+                if let Some(ancestor) = path.tokens.iter().rev().find(|t| !is_intermediate(t)) {
+                    if let Some(count) = reads.get_mut(ancestor) {
+                        *count = count.saturating_add(row.direct_reads);
+                    }
+                }
+            }
+            continue;
+        }
+        reads.insert(token, row.direct_reads);
+        paths.push(path.tokens.clone());
+    }
+
+    paths
+        .into_iter()
+        .map(|full| {
+            let count = full
+                .last()
+                .and_then(|last| reads.get(last))
+                .copied()
+                .unwrap_or(0);
+            KronaRow {
+                count,
+                path: full
+                    .into_iter()
+                    .filter(|t| !t.starts_with('r') && !is_intermediate(t))
+                    .collect(),
+            }
+        })
         .collect()
 }
 
-fn walk_krona(
-    node: &TaxonEntry,
-    stack: &mut Vec<String>,
-    options: LineageOptions,
-    visible_ancestor: Option<usize>,
-    rows: &mut Vec<KronaRow>,
-    keep_empty: &mut Vec<bool>,
-) {
-    let standard = is_standard_rank(&node.rank) || node.rank == "U";
-    let include = options.intermediate_ranks || standard;
-
-    let row_for_children = if include {
-        stack.push(node.name.clone());
-        rows.push(KronaRow {
-            count: node.direct_reads,
-            path: stack.clone(),
-        });
-        // Leaves are emitted even without reads so the taxon stays visible.
-        keep_empty.push(node.children.is_empty());
-        Some(rows.len() - 1)
-    } else {
-        if let Some(index) = visible_ancestor {
-            rows[index].count = rows[index].count.saturating_add(node.direct_reads);
-        }
-        visible_ancestor
-    };
-
-    for child in &node.children {
-        walk_krona(child, stack, options, row_for_children, rows, keep_empty);
-    }
-
-    if include {
-        stack.pop();
-    }
-}
-
-pub fn write_mpa_file(
-    report: &KrakenReport,
-    output_file: &str,
-    sample_name: Option<&str>,
-    options: LineageOptions,
-) -> std::io::Result<()> {
-    let file = File::create(output_file)?;
-    let mut writer = BufWriter::with_capacity(BUFFER_SIZE, file);
-    if options.display_header {
-        let name = sample_name.unwrap_or("Sample");
-        writeln!(writer, "#Classification\t{name}")?;
-    }
-    for row in mpa_rows(report, options) {
-        writeln!(writer, "{}\t{:.0}", row.path, row.value)?;
-    }
-    writer.flush()
-}
-
 pub fn write_krona_file(
-    report: &KrakenReport,
+    rows: &[FlatTaxon],
     output_file: &str,
     options: LineageOptions,
 ) -> std::io::Result<()> {
     let file = File::create(output_file)?;
     let mut writer = BufWriter::with_capacity(BUFFER_SIZE, file);
-    for row in krona_rows(report, options) {
+    for row in krona_rows(rows, options) {
         write!(writer, "{}", row.count)?;
         for part in &row.path {
             write!(writer, "\t{part}")?;
@@ -239,174 +262,174 @@ pub fn write_krona_file(
     writer.flush()
 }
 
-/// Merge one or more single-sample MPA tables by lineage path.
-pub fn write_combined_mpa(
-    reports: &[(String, KrakenReport)],
+/// Write MPA output for one or more `(sample name, report rows)` pairs.
+///
+/// One report gives kreport2mpa output (header only with `display_header`).
+/// Several reports give what `combine_mpa.py` makes of the per-report tables
+/// written with `--display-header`: a header naming every sample, and the
+/// union of lineages in combine_mpa's order.
+pub fn write_mpa(
+    samples: &[(String, Vec<FlatTaxon>)],
     output_file: &str,
     options: LineageOptions,
 ) -> std::io::Result<()> {
-    use std::collections::{BTreeMap, BTreeSet};
-
-    let mut paths = BTreeSet::new();
-    let mut values: Vec<BTreeMap<String, f64>> = Vec::with_capacity(reports.len());
-    for (_, report) in reports {
-        let mut map = BTreeMap::new();
-        for row in mpa_rows(report, options) {
-            paths.insert(row.path.clone());
-            map.insert(row.path, row.value);
-        }
-        values.push(map);
-    }
-
     let file = File::create(output_file)?;
     let mut writer = BufWriter::with_capacity(BUFFER_SIZE, file);
-    // A single report follows kreport2mpa (header only on request); merged
-    // tables always need the header to name their sample columns.
-    if reports.len() > 1 || options.display_header {
-        write!(writer, "#Classification")?;
-        for (sample, _) in reports {
-            write!(writer, "\t{sample}")?;
+
+    if let [(name, rows)] = samples {
+        if options.display_header {
+            writeln!(writer, "#Classification\t{name}")?;
         }
-        writeln!(writer)?;
+        for row in mpa_rows(rows, options) {
+            writeln!(writer, "{}\t{}", row.path, row.value)?;
+        }
+        return writer.flush();
     }
 
-    for path in paths {
+    write!(writer, "#Classification")?;
+    for (name, _) in samples {
+        write!(writer, "\t{name}")?;
+    }
+    writeln!(writer)?;
+
+    let per_sample: Vec<Vec<MpaRow>> = samples
+        .iter()
+        .map(|(_, rows)| mpa_rows(rows, options))
+        .collect();
+    for (path, values) in combine_mpa(&per_sample) {
         write!(writer, "{path}")?;
-        for map in &values {
-            let value = map.get(&path).copied().unwrap_or(0.0);
-            write!(writer, "\t{value:.0}")?;
+        for value in values {
+            write!(writer, "\t{}", value.unwrap_or("0"))?;
         }
         writeln!(writer)?;
     }
     writer.flush()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::krk_parser::TaxonEntry;
+/// Merge per-sample MPA rows following `combine_mpa.py`: lineages are
+/// attached to their most specific known ancestor, top-level lineages keep
+/// their first-seen order, and children are written depth-first in reverse
+/// order of first appearance.
+fn combine_mpa(samples: &[Vec<MpaRow>]) -> Vec<(&str, Vec<Option<&str>>)> {
+    let mut values: HashMap<&str, Vec<Option<&str>>> = HashMap::new();
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut top_level: Vec<&str> = Vec::new();
 
-    fn sample_report() -> KrakenReport {
-        let alpha = TaxonEntry::new(
-            40.0,
-            400,
-            400,
-            "S".to_string(),
-            3,
-            "Species alpha".to_string(),
-            2,
-        );
-        let beta = TaxonEntry::new(
-            30.0,
-            300,
-            300,
-            "S".to_string(),
-            4,
-            "Species beta".to_string(),
-            2,
-        );
-        let mut bacteria =
-            TaxonEntry::new(90.0, 900, 0, "D".to_string(), 2, "Bacteria".to_string(), 1);
-        bacteria.children.push(alpha);
-        bacteria.children.push(beta);
-        let mut root = TaxonEntry::new(90.0, 900, 0, "R".to_string(), 1, "root".to_string(), 0);
-        root.children.push(bacteria);
-        let unclassified = TaxonEntry::new(
-            10.0,
-            100,
-            100,
-            "U".to_string(),
-            0,
-            "unclassified".to_string(),
-            0,
-        );
-        KrakenReport {
-            index: crate::krk_parser::TaxonIndex::from_tree(&root, Some(&unclassified)),
-            root,
-            unclassified: Some(unclassified),
+    for (sample, rows) in samples.iter().enumerate() {
+        for row in rows {
+            let path = row.path.as_str();
+            let mut parent = None;
+            for (position, _) in path.match_indices('|') {
+                let prefix = &path[..position];
+                if values.contains_key(prefix) {
+                    parent = Some(prefix);
+                }
+            }
+            match parent {
+                Some(parent) => {
+                    let list = children.entry(parent).or_default();
+                    if !list.contains(&path) {
+                        list.push(path);
+                    }
+                }
+                None => {
+                    if !values.contains_key(path) {
+                        top_level.push(path);
+                    }
+                }
+            }
+            values
+                .entry(path)
+                .or_insert_with(|| vec![None; samples.len()])[sample] = Some(row.value.as_str());
         }
     }
 
-    #[test]
-    fn mpa_emits_full_lineage_paths() {
-        let rows = mpa_rows(&sample_report(), LineageOptions::default());
-        assert!(rows
-            .iter()
-            .any(|row| row.path == "u__unclassified" && row.value == 100.0));
-        assert!(rows
-            .iter()
-            .any(|row| row.path == "d__Bacteria|s__Species_alpha" && row.value == 400.0));
+    let mut output = Vec::with_capacity(values.len());
+    let mut queue: std::collections::VecDeque<&str> = top_level.into_iter().collect();
+    while let Some(path) = queue.pop_front() {
+        if let Some(list) = children.get(path) {
+            for child in list {
+                queue.push_front(child);
+            }
+        }
+        if let Some(row_values) = values.get(path) {
+            output.push((path, row_values.clone()));
+        }
+    }
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(rank: &str, depth: usize, name: &str, clade: u64, direct: u64) -> FlatTaxon {
+        FlatTaxon {
+            percentage: clade as f64,
+            clade_reads: clade,
+            direct_reads: direct,
+            rank: rank.to_string(),
+            taxid: 0,
+            name: name.to_string(),
+            depth,
+        }
+    }
+
+    fn sample_rows() -> Vec<FlatTaxon> {
+        vec![
+            row("U", 0, "unclassified", 10, 10),
+            row("R", 0, "root", 100, 2),
+            row("D", 1, "Bacteria", 98, 0),
+            row("P", 2, "PhylumA", 50, 0),
+            row("P1", 3, "SubA", 50, 50),
+            row("P", 2, "PhylumB", 48, 0),
+            row("S", 3, "Species B", 48, 40),
+            row("S1", 4, "Strain B1", 8, 8),
+        ]
     }
 
     #[test]
-    fn krona_credits_hidden_ranks_to_their_visible_ancestor() {
-        // PhylumA (P) -> SubphylumA (P1, 50 direct reads, hidden by default),
-        // followed by an unrelated PhylumB subtree.
-        let subphylum = TaxonEntry::new(50.0, 50, 50, "P1".to_string(), 11, "SubA".to_string(), 3);
-        let mut phylum_a =
-            TaxonEntry::new(50.0, 50, 0, "P".to_string(), 10, "PhylumA".to_string(), 2);
-        phylum_a.children.push(subphylum);
-        let species_b =
-            TaxonEntry::new(50.0, 50, 50, "S".to_string(), 21, "SpeciesB".to_string(), 3);
-        let mut phylum_b =
-            TaxonEntry::new(50.0, 50, 0, "P".to_string(), 20, "PhylumB".to_string(), 2);
-        phylum_b.children.push(species_b);
-        let mut bacteria =
-            TaxonEntry::new(100.0, 100, 0, "D".to_string(), 2, "Bacteria".to_string(), 1);
-        bacteria.children.push(phylum_a);
-        bacteria.children.push(phylum_b);
-        let mut root = TaxonEntry::new(100.0, 100, 0, "R".to_string(), 1, "root".to_string(), 0);
-        root.children.push(bacteria);
-        let report = KrakenReport {
-            index: crate::krk_parser::TaxonIndex::from_tree(&root, None),
-            root,
-            unclassified: None,
-        };
-
-        let path = |parts: &[&str]| parts.iter().map(|p| p.to_string()).collect::<Vec<_>>();
-        let rows = krona_rows(&report, LineageOptions::default());
+    fn mpa_skips_unclassified_root_and_intermediate_ranks() {
+        let rows = mpa_rows(&sample_rows(), LineageOptions::default());
+        let paths: Vec<_> = rows
+            .iter()
+            .map(|r| (r.path.as_str(), r.value.as_str()))
+            .collect();
         assert_eq!(
-            rows,
+            paths,
             vec![
-                KronaRow {
-                    count: 50,
-                    path: path(&["root", "Bacteria", "PhylumA"]),
-                },
-                KronaRow {
-                    count: 50,
-                    path: path(&["root", "Bacteria", "PhylumB", "SpeciesB"]),
-                },
+                ("d__Bacteria", "98"),
+                ("d__Bacteria|p__PhylumA", "50"),
+                ("d__Bacteria|p__PhylumB", "48"),
+                ("d__Bacteria|p__PhylumB|s__Species_B", "48"),
             ]
         );
+    }
 
-        let with_intermediate = krona_rows(
-            &report,
-            LineageOptions {
-                intermediate_ranks: true,
-                ..LineageOptions::default()
-            },
-        );
-        assert!(with_intermediate.contains(&KronaRow {
-            count: 50,
-            path: path(&["root", "Bacteria", "PhylumA", "SubA"]),
-        }));
+    #[test]
+    fn krona_credits_hidden_ranks_to_their_traditional_ancestor() {
+        let rows = krona_rows(&sample_rows(), LineageOptions::default());
+        let text: Vec<String> = rows
+            .iter()
+            .map(|r| format!("{}\t{}", r.count, r.path.join("\t")))
+            .collect();
         assert_eq!(
-            with_intermediate.iter().map(|row| row.count).sum::<u64>(),
-            100
+            text,
+            vec![
+                "10\tUnclassified",
+                "0\tk__Bacteria",
+                "50\tk__Bacteria\tp__PhylumA",
+                "0\tk__Bacteria\tp__PhylumB",
+                "48\tk__Bacteria\tp__PhylumB\ts__Species_B",
+            ]
         );
     }
 
     #[test]
-    fn krona_uses_direct_reads_and_path() {
-        let rows = krona_rows(&sample_report(), LineageOptions::default());
-        assert!(rows.iter().any(|row| {
-            row.count == 400
-                && row.path
-                    == vec![
-                        "root".to_string(),
-                        "Bacteria".to_string(),
-                        "Species alpha".to_string(),
-                    ]
-        }));
+    fn python_float_matches_str_float() {
+        assert_eq!(python_float(100.0), "100.0");
+        assert_eq!(python_float(0.0), "0.0");
+        assert_eq!(python_float(12.34), "12.34");
+        assert_eq!(python_float(0.5), "0.5");
     }
 }

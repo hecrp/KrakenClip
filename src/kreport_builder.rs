@@ -23,11 +23,13 @@ struct ReportNode {
 
 /// Build a Kraken-style report from a classification log and condensed taxonomy.
 ///
-/// Like a default Kraken2 report, only taxa with at least one read in their
-/// clade are written, children are ordered by clade reads (descending, ties by
-/// taxid) and percentages are relative to every read in the log. Taxids that
-/// appear in the log but not in the taxonomy are reported directly under the
-/// root with rank `-`, and a warning is printed.
+/// The output matches KrakenTools `make_kreport.py`: only taxa with at least
+/// one read in their clade are written, children are ordered by clade reads
+/// (descending; ties in reverse taxonomy-file order) and percentages use
+/// `%6.2f`. Two deliberate differences: taxids that appear in the log but not
+/// in the taxonomy are reported directly under the root with rank `-` and a
+/// warning (KrakenTools aborts), and with `use_read_len` percentages are
+/// relative to the total length (KrakenTools divides by the read count).
 pub fn make_kreport(
     log_path: &str,
     taxonomy_path: &str,
@@ -225,14 +227,18 @@ fn write_preorder(
             continue;
         }
         write_node(writer, node, total_reads)?;
-        let mut children: Vec<&ReportNode> = node
+        // Children are listed in taxonomy-file order; KrakenTools sorts them
+        // ascending (stable) and pushes each to the front of its queue, which
+        // yields descending clade reads with ties in reverse file order.
+        let mut children: Vec<(usize, &ReportNode)> = node
             .children
             .iter()
             .filter_map(|child| nodes.get(child))
             .filter(|child| child.clade_reads > 0)
+            .enumerate()
             .collect();
-        children.sort_by_key(|child| (Reverse(child.clade_reads), child.taxid));
-        stack.extend(children.iter().rev().map(|child| child.taxid));
+        children.sort_by_key(|(position, child)| (Reverse(child.clade_reads), Reverse(*position)));
+        stack.extend(children.iter().rev().map(|(_, child)| child.taxid));
     }
     Ok(())
 }
@@ -246,7 +252,7 @@ fn write_node(
     let indent = "  ".repeat(node.level);
     writeln!(
         writer,
-        "{percentage:.2}\t{}\t{}\t{}\t{}\t{}{}",
+        "{percentage:6.2}\t{}\t{}\t{}\t{}\t{}{}",
         node.clade_reads, node.direct_reads, node.rank, node.taxid, indent, node.name
     )?;
     Ok(())

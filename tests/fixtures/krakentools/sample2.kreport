@@ -1,0 +1,35 @@
+ 28.57	40	40	U	0	unclassified
+ 71.43	100	5	R	1	root
+ 67.14	94	0	R1	131567	  cellular organisms
+ 35.71	50	0	D	2759	    Eukaryota
+ 35.71	50	0	K	33208	      Metazoa
+ 35.71	50	0	P	7711	        Chordata
+ 35.71	50	0	C	40674	          Mammalia
+ 35.71	50	0	O	9443	            Primates
+ 35.71	50	0	F	9604	              Hominidae
+ 35.71	50	0	G	9605	                Homo
+ 35.71	50	50	S	9606	                  Homo sapiens
+ 31.43	44	6	D	2	    Bacteria
+ 17.14	24	0	P	1224	      Proteobacteria
+ 17.14	24	0	C	1236	        Gammaproteobacteria
+ 17.14	24	0	O	91347	          Enterobacterales
+ 17.14	24	0	F	543	            Enterobacteriaceae
+  8.57	12	0	G	590	              Salmonella
+  8.57	12	12	S	28901	                Salmonella enterica
+  8.57	12	0	G	561	              Escherichia
+  8.57	12	12	S	562	                Escherichia coli
+ 10.00	14	0	P	1239	      Firmicutes
+ 10.00	14	0	C	91061	        Bacilli
+ 10.00	14	0	O	1385	          Bacillales
+  5.00	7	0	F	186817	            Bacillaceae
+  5.00	7	0	G	1386	              Bacillus
+  5.00	7	7	S	1423	                Bacillus subtilis
+  5.00	7	0	F	90964	            Staphylococcaceae
+  5.00	7	0	G	1279	              Staphylococcus
+  5.00	7	7	S	1280	                Staphylococcus aureus
+  0.71	1	0	D	10239	  Viruses
+  0.71	1	0	D1	2731341	    Duplodnaviria
+  0.71	1	0	O	28883	      Caudovirales
+  0.71	1	0	F	10699	        Siphoviridae
+  0.71	1	0	G	186765	          Lambdavirus
+  0.71	1	1	S	10710	            Escherichia virus Lambda

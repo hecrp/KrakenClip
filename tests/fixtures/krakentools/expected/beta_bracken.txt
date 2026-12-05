@@ -1,0 +1,5 @@
+#0	sample1.bracken (119 reads)
+#1	sample2.bracken (92 reads)
+x	0	1
+0	0.000	0.526
+1	x.xxx	0.000

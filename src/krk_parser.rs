@@ -14,7 +14,7 @@ const NEWLINE_CHAR: u8 = b'\n';
 /// Node in the taxonomic tree produced from a Kraken2 report.
 #[derive(Debug, Clone)]
 pub struct TaxonEntry {
-    pub percentage: f32,
+    pub percentage: f64,
     pub clade_reads: u64,
     pub direct_reads: u64,
     pub rank: String,
@@ -26,7 +26,7 @@ pub struct TaxonEntry {
 
 impl TaxonEntry {
     pub fn new(
-        percentage: f32,
+        percentage: f64,
         clade_reads: u64,
         direct_reads: u64,
         rank: String,
@@ -251,7 +251,7 @@ pub fn parse_line(
 
     let percentage_bytes = &line[field_starts[0]..field_ends[0]];
     let percentage = match std::str::from_utf8(percentage_bytes) {
-        Ok(s) => s.parse::<f32>().unwrap_or_else(|_| {
+        Ok(s) => s.trim().parse::<f64>().unwrap_or_else(|_| {
             if let Some(line_num) = line_number {
                 eprintln!(
                     "Warning: Failed to parse percentage value '{}' at line {}",
@@ -273,7 +273,7 @@ pub fn parse_line(
 
     let clade_bytes = &line[field_starts[1]..field_ends[1]];
     let clade_reads = match std::str::from_utf8(clade_bytes) {
-        Ok(s) => s.parse::<u64>().unwrap_or_else(|_| {
+        Ok(s) => s.trim().parse::<u64>().unwrap_or_else(|_| {
             if let Some(line_num) = line_number {
                 eprintln!(
                     "Warning: Failed to parse clade reads value '{}' at line {}",
@@ -295,7 +295,7 @@ pub fn parse_line(
 
     let direct_bytes = &line[field_starts[2]..field_ends[2]];
     let direct_reads = match std::str::from_utf8(direct_bytes) {
-        Ok(s) => s.parse::<u64>().unwrap_or_else(|_| {
+        Ok(s) => s.trim().parse::<u64>().unwrap_or_else(|_| {
             if let Some(line_num) = line_number {
                 eprintln!(
                     "Warning: Failed to parse direct reads value '{}' at line {}",
@@ -329,7 +329,7 @@ pub fn parse_line(
 
     let taxon_bytes = &line[field_starts[4]..field_ends[4]];
     let taxid = match std::str::from_utf8(taxon_bytes) {
-        Ok(s) => s.parse::<u32>().unwrap_or_else(|_| {
+        Ok(s) => s.trim().parse::<u32>().unwrap_or_else(|_| {
             if let Some(line_num) = line_number {
                 eprintln!(
                     "Warning: Failed to parse taxon ID value '{}' at line {}",
@@ -510,7 +510,7 @@ pub fn parse_kraken2_report(file_path: &str) -> Result<(KrakenReport, f64), std:
 /// Flat taxon row from a Kraken2 report without building the hierarchy tree.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlatTaxon {
-    pub percentage: f32,
+    pub percentage: f64,
     pub clade_reads: u64,
     pub direct_reads: u64,
     pub rank: String,
@@ -631,6 +631,16 @@ mod tests {
         assert_eq!(entry.taxid, 562);
         assert_eq!(entry.name, "Escherichia coli");
         assert_eq!(entry.depth, 2);
+    }
+
+    #[test]
+    fn parse_line_accepts_padded_numbers() {
+        // Kraken2 writes percentages with `%6.2f`, i.e. left-padded.
+        let mut cache = StringCache::new();
+        let entry = parse_line(b"  6.67\t10\t10\tS1\t83333\t  K-12", &mut cache, None).unwrap();
+        assert_eq!(entry.percentage, 6.67);
+        assert_eq!(entry.clade_reads, 10);
+        assert_eq!(entry.taxid, 83333);
     }
 
     #[test]
