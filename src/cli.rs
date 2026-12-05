@@ -3,8 +3,9 @@ use crate::biom::{BiomMatrixType, BiomTable};
 use crate::bracken::{filter_bracken, parse_bracken_file, write_bracken_file};
 use crate::combine::{self, CombineOptions};
 use crate::diversity::{
-    alpha_from_bracken, beta_matrix, default_sample_name, load_sample_counts_bracken,
-    load_sample_counts_kreport, load_sample_counts_tsv, write_beta_matrix, AlphaMetric,
+    alpha_from_bracken, beta_matrix, default_sample_name, intern_categories,
+    load_category_counts_tsv, load_sample_counts_bracken, load_sample_counts_kreport,
+    write_beta_matrix, AlphaMetric,
 };
 use crate::generate_test_data;
 use crate::kreport_builder;
@@ -658,36 +659,57 @@ fn run_alpha_diversity(args: AlphaDiversityArgs) -> Result<(), Box<dyn Error>> {
 }
 
 fn run_beta_diversity(args: BetaDiversityArgs) -> Result<(), Box<dyn Error>> {
-    let samples: Result<Vec<_>, Box<dyn Error + Send + Sync>> = args
+    type LoadResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
+    let send_error = |e: Box<dyn Error>| -> Box<dyn Error + Send + Sync> { e.to_string().into() };
+    let names: Vec<String> = args
         .input
-        .par_iter()
+        .iter()
         .enumerate()
-        .map(|(index, path)| {
-            let name = default_sample_name(path, index);
-            match args.input_type.as_str() {
-                "bracken" => load_sample_counts_bracken(path, &name, args.level.as_deref())
-                    .map_err(|e| -> Box<dyn Error + Send + Sync> { e.to_string().into() }),
-                "kreport" => load_sample_counts_kreport(path, &name, args.level.as_deref())
-                    .map_err(|e| -> Box<dyn Error + Send + Sync> { e.to_string().into() }),
-                "tsv" => {
-                    let mut parts = args.cols.split(',');
-                    let category = parts
-                        .next()
-                        .ok_or("cols must be category,count")?
-                        .parse::<usize>()
-                        .map_err(|_| "invalid category column")?;
-                    let count = parts
-                        .next()
-                        .ok_or("cols must be category,count")?
-                        .parse::<usize>()
-                        .map_err(|_| "invalid count column")?;
-                    load_sample_counts_tsv(path, &name, category, count)
-                        .map_err(|e| -> Box<dyn Error + Send + Sync> { e.to_string().into() })
-                }
-                other => Err(format!("unsupported beta input type '{other}'").into()),
-            }
-        })
+        .map(|(index, path)| default_sample_name(path, index))
         .collect();
+
+    let samples: LoadResult<Vec<_>> = match args.input_type.as_str() {
+        "bracken" | "kreport" => {
+            let kreport = args.input_type == "kreport";
+            args.input
+                .par_iter()
+                .zip(&names)
+                .map(|(path, name)| {
+                    let level = args.level.as_deref();
+                    if kreport {
+                        load_sample_counts_kreport(path, name, level).map_err(send_error)
+                    } else {
+                        load_sample_counts_bracken(path, name, level).map_err(send_error)
+                    }
+                })
+                .collect()
+        }
+        "tsv" => {
+            let mut parts = args.cols.split(',');
+            let category = parts
+                .next()
+                .ok_or("cols must be category,count")?
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| "invalid category column")?;
+            let count = parts
+                .next()
+                .ok_or("cols must be category,count")?
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| "invalid count column")?;
+            let loaded: LoadResult<Vec<_>> = args
+                .input
+                .par_iter()
+                .zip(&names)
+                .map(|(path, name)| {
+                    load_category_counts_tsv(path, name, category, count).map_err(send_error)
+                })
+                .collect();
+            loaded.map(|loaded| intern_categories(&loaded))
+        }
+        other => Err(format!("unsupported beta input type '{other}'").into()),
+    };
     let samples = samples.map_err(|e| e.to_string())?;
     let matrix = beta_matrix(&samples);
     write_beta_matrix(&samples, &matrix, &args.output)?;

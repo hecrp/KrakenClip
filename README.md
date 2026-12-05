@@ -166,7 +166,7 @@ krakenclip beta-diversity --input table.tsv --output beta.tsv --type tsv --cols 
 
 Samples are loaded in parallel; Bray–Curtis pairs are computed on the upper triangle.
 
-Values match `beta_diversity.py`: kreports are compared on direct reads, and `--level` (`S`, `G`, `F`, `O`, ... or `all`, the default) keeps the rows whose rank code starts with it (`S` also keeps `S1`), for kreports and Bracken tables. The matrix is written as a labelled TSV instead of KrakenTools' stdout layout.
+Values match `beta_diversity.py`: kreports are compared on direct reads, and `--level` (`S`, `G`, `F`, `O`, ... or `all`, the default) keeps the rows whose rank code starts with it (`S` also keeps `S1`), for kreports and Bracken tables. The matrix is written as a labelled TSV instead of KrakenTools' stdout layout. With `--type tsv`, categories are matched across files by their exact text.
 
 ### `make-kreport`
 

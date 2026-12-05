@@ -8,8 +8,8 @@ use rayon::prelude::*;
 
 use crate::bracken::{parse_bracken_file, BrackenRecord};
 use crate::io_util::open_buf_reader;
-use crate::krk_parser::collect_flat_taxons;
-use crate::tabular::split_tabs_all;
+use crate::krk_parser::iter_flat_taxons;
+use crate::tabular::trim_line_ending;
 
 const BUFFER_SIZE: usize = 256 * 1024;
 
@@ -159,11 +159,47 @@ pub fn alpha_from_bracken(records: &[BrackenRecord], metric: AlphaMetric) -> f64
     )
 }
 
-#[derive(Debug, Clone)]
+/// Per-taxon read counts of one sample, sorted by taxid so two samples can be
+/// compared with a linear merge.
+#[derive(Debug, Clone, PartialEq)]
 pub struct SampleCounts {
     pub name: String,
-    pub counts: HashMap<u32, u64>,
+    /// (taxid, reads), sorted by taxid, taxids unique, reads non-zero.
+    counts: Vec<(u32, u64)>,
     pub total: u64,
+}
+
+impl SampleCounts {
+    /// Build from (taxid, reads) pairs; repeated taxids are summed and
+    /// zero counts dropped.
+    pub fn new<I>(name: &str, counts: I) -> Self
+    where
+        I: IntoIterator<Item = (u32, u64)>,
+    {
+        let mut counts: Vec<(u32, u64)> =
+            counts.into_iter().filter(|(_, reads)| *reads > 0).collect();
+        counts.sort_unstable_by_key(|(taxid, _)| *taxid);
+        counts.dedup_by(|next, kept| {
+            let same = next.0 == kept.0;
+            if same {
+                kept.1 = kept.1.saturating_add(next.1);
+            }
+            same
+        });
+        let total = counts
+            .iter()
+            .fold(0_u64, |total, (_, reads)| total.saturating_add(*reads));
+        Self {
+            name: name.to_string(),
+            counts,
+            total,
+        }
+    }
+
+    /// (taxid, reads) sorted by taxid.
+    pub fn counts(&self) -> &[(u32, u64)] {
+        &self.counts
+    }
 }
 
 /// Normalize a beta-diversity level: `None` and `all` keep every rank.
@@ -182,23 +218,13 @@ pub fn load_sample_counts_bracken(
 ) -> Result<SampleCounts, Box<dyn Error>> {
     let level = level_prefix(level);
     let records = parse_bracken_file(path)?;
-    let mut counts = HashMap::new();
-    let mut total = 0_u64;
-    for record in records {
-        if record.new_est_reads == 0
-            || level.is_some_and(|level| !record.taxonomy_lvl.starts_with(level))
-        {
-            continue;
-        }
-        let count = counts.entry(record.taxonomy_id).or_insert(0_u64);
-        *count = count.saturating_add(record.new_est_reads);
-        total = total.saturating_add(record.new_est_reads);
-    }
-    Ok(SampleCounts {
-        name: sample_name.to_string(),
-        counts,
-        total,
-    })
+    Ok(SampleCounts::new(
+        sample_name,
+        records
+            .iter()
+            .filter(|record| level.is_none_or(|level| record.taxonomy_lvl.starts_with(level)))
+            .map(|record| (record.taxonomy_id, record.new_est_reads)),
+    ))
 }
 
 /// Load per-taxon counts from a Kraken report for beta diversity.
@@ -213,36 +239,35 @@ pub fn load_sample_counts_kreport(
     level: Option<&str>,
 ) -> Result<SampleCounts, Box<dyn Error>> {
     let level = level_prefix(level);
-    let rows = collect_flat_taxons(path, None)?;
-    let mut counts = HashMap::new();
-    let mut total = 0_u64;
-    for row in rows {
-        if row.direct_reads == 0 || level.is_some_and(|level| !row.rank.starts_with(level)) {
-            continue;
+    let mut counts = Vec::new();
+    iter_flat_taxons(path, None, |row| {
+        if level.is_none_or(|level| row.rank.starts_with(level)) {
+            counts.push((row.taxid, row.direct_reads));
         }
-        let count = counts.entry(row.taxid).or_insert(0_u64);
-        *count = count.saturating_add(row.direct_reads);
-        total = total.saturating_add(row.direct_reads);
-    }
-    Ok(SampleCounts {
-        name: sample_name.to_string(),
-        counts,
-        total,
-    })
+    })?;
+    Ok(SampleCounts::new(sample_name, counts))
 }
 
-pub fn load_sample_counts_tsv(
+/// Counts per category read from a generic TSV, keyed by the category text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CategoryCounts {
+    pub name: String,
+    pub counts: HashMap<String, u64>,
+}
+
+/// Read `category<TAB>count` style rows from a generic TSV (any columns).
+/// Header (`name`), comment (`#`) and zero-count rows are skipped; counts
+/// may be integers or floats (rounded).
+pub fn load_category_counts_tsv(
     path: &str,
     sample_name: &str,
     category_col: usize,
     count_col: usize,
-) -> Result<SampleCounts, Box<dyn Error>> {
+) -> Result<CategoryCounts, Box<dyn Error>> {
     let mut reader = open_buf_reader(path)?;
     let mut line = Vec::new();
-    let mut counts = HashMap::new();
-    let mut total = 0_u64;
-    let mut next_id = 1_u32;
-    let mut labels: HashMap<String, u32> = HashMap::new();
+    let mut counts: HashMap<String, u64> = HashMap::new();
+    let last_col = category_col.max(count_col);
 
     loop {
         line.clear();
@@ -253,61 +278,94 @@ pub fn load_sample_counts_tsv(
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let mut field_bufs = Vec::new();
-        split_tabs_all(&line, &mut field_bufs);
-        let owned_fields: Vec<String> = field_bufs
-            .iter()
-            .map(|field| String::from_utf8_lossy(field).into_owned())
-            .collect();
-        if owned_fields.len() <= category_col.max(count_col) {
-            continue;
+        let (mut category, mut count_field) = (None, None);
+        for (index, field) in trim_line_ending(&line)
+            .split(|&byte| byte == b'\t')
+            .enumerate()
+            .take(last_col + 1)
+        {
+            if index == category_col {
+                category = Some(field);
+            }
+            if index == count_col {
+                count_field = Some(field);
+            }
         }
-        let category = owned_fields[category_col].clone();
+        let (Some(category), Some(count_field)) = (category, count_field) else {
+            continue;
+        };
+        let category = String::from_utf8_lossy(category);
         if category.is_empty() || category.starts_with('#') || category.eq_ignore_ascii_case("name")
         {
             continue;
         }
-        let count = owned_fields[count_col]
+        let count_field = String::from_utf8_lossy(count_field);
+        let count = count_field
             .parse::<u64>()
             .ok()
-            .or_else(|| {
-                owned_fields[count_col]
-                    .parse::<f64>()
-                    .ok()
-                    .map(|v| v.round() as u64)
-            })
+            .or_else(|| count_field.parse::<f64>().ok().map(|v| v.round() as u64))
             .unwrap_or(0);
         if count == 0 {
             continue;
         }
-        let taxid = if let Ok(id) = category.parse::<u32>() {
-            id
-        } else {
-            *labels.entry(category).or_insert_with(|| {
-                let id = next_id;
-                next_id += 1;
-                id
-            })
-        };
-        *counts.entry(taxid).or_insert(0) += count;
-        total = total.saturating_add(count);
+        match counts.get_mut(category.as_ref()) {
+            Some(total) => *total = total.saturating_add(count),
+            None => {
+                counts.insert(category.into_owned(), count);
+            }
+        }
     }
 
-    Ok(SampleCounts {
+    Ok(CategoryCounts {
         name: sample_name.to_string(),
         counts,
-        total,
     })
+}
+
+/// Turn TSV category counts into [`SampleCounts`], giving each distinct
+/// category one id shared by all samples, so the same category is compared
+/// across files.
+pub fn intern_categories(samples: &[CategoryCounts]) -> Vec<SampleCounts> {
+    let mut categories: Vec<&str> = samples
+        .iter()
+        .flat_map(|sample| sample.counts.keys().map(String::as_str))
+        .collect();
+    categories.sort_unstable();
+    categories.dedup();
+    samples
+        .iter()
+        .map(|sample| {
+            SampleCounts::new(
+                &sample.name,
+                sample.counts.iter().map(|(category, &count)| {
+                    let id = categories
+                        .binary_search(&category.as_str())
+                        .expect("category was collected");
+                    (id as u32, count)
+                }),
+            )
+        })
+        .collect()
 }
 
 pub fn bray_curtis(left: &SampleCounts, right: &SampleCounts) -> f64 {
     if left.total == 0 && right.total == 0 {
         return 0.0;
     }
+    // Both lists are sorted by taxid: merge them.
+    let (mut i, mut j) = (0, 0);
     let mut shared = 0_u64;
-    for (taxid, left_count) in &left.counts {
-        if let Some(right_count) = right.counts.get(taxid) {
-            shared += (*left_count).min(*right_count);
+    while let (Some(&(left_taxid, left_count)), Some(&(right_taxid, right_count))) =
+        (left.counts.get(i), right.counts.get(j))
+    {
+        match left_taxid.cmp(&right_taxid) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                shared += left_count.min(right_count);
+                i += 1;
+                j += 1;
+            }
         }
     }
     let denom = (left.total + right.total) as f64;
@@ -387,11 +445,11 @@ mod tests {
         let path = report.path().to_str().unwrap();
 
         let species = load_sample_counts_kreport(path, "x", Some("S")).unwrap();
-        assert_eq!(species.counts, HashMap::from([(3, 15), (4, 80)]));
+        assert_eq!(species.counts(), [(3, 15), (4, 80)]);
         assert_eq!(species.total, 95);
 
         let all = load_sample_counts_kreport(path, "x", Some("all")).unwrap();
-        assert_eq!(all.counts, HashMap::from([(0, 5), (3, 15), (4, 80)]));
+        assert_eq!(all.counts(), [(0, 5), (3, 15), (4, 80)]);
         assert_eq!(all.total, 100);
         let unset = load_sample_counts_kreport(path, "x", None).unwrap();
         assert_eq!(unset.counts, all.counts);
@@ -399,18 +457,39 @@ mod tests {
 
     #[test]
     fn bray_curtis_identical_and_disjoint() {
-        let a = SampleCounts {
-            name: "a".into(),
-            counts: HashMap::from([(1, 10), (2, 5)]),
-            total: 15,
-        };
+        let a = SampleCounts::new("a", [(2, 5), (1, 10)]);
         let identical = a.clone();
-        let b = SampleCounts {
-            name: "b".into(),
-            counts: HashMap::from([(3, 15)]),
-            total: 15,
-        };
+        let b = SampleCounts::new("b", [(3, 15)]);
         assert!((bray_curtis(&a, &identical) - 0.0).abs() < 1e-12);
         assert!((bray_curtis(&a, &b) - 1.0).abs() < 1e-12);
+        // Shared: min(10, 4) for taxid 1 and min(5, 6) for taxid 2.
+        let c = SampleCounts::new("c", [(1, 4), (2, 6), (9, 1)]);
+        assert!((bray_curtis(&a, &c) - (1.0 - 2.0 * 9.0 / 26.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn tsv_categories_get_the_same_id_in_every_sample() {
+        let mut first = tempfile::NamedTempFile::new().unwrap();
+        std::io::Write::write_all(&mut first, b"name\tcount\nalpha\t10\nbeta\t2\nalpha\t2\n")
+            .unwrap();
+        let mut second = tempfile::NamedTempFile::new().unwrap();
+        std::io::Write::write_all(&mut second, b"beta\t2\nalpha\t12\n1\t5\n").unwrap();
+        let loaded: Vec<_> = [&first, &second]
+            .iter()
+            .map(|file| load_category_counts_tsv(file.path().to_str().unwrap(), "s", 0, 1).unwrap())
+            .collect();
+        let samples = intern_categories(&loaded);
+        // ids: "1" -> 0, "alpha" -> 1, "beta" -> 2
+        assert_eq!(samples[0].counts(), [(1, 12), (2, 2)]);
+        assert_eq!(samples[1].counts(), [(0, 5), (1, 12), (2, 2)]);
+        let expected = 1.0 - 2.0 * 14.0 / (14.0 + 19.0);
+        assert!((bray_curtis(&samples[0], &samples[1]) - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn sample_counts_merge_repeated_taxids_and_drop_zeros() {
+        let counts = SampleCounts::new("x", [(5, 1), (2, 0), (5, 2), (1, 3)]);
+        assert_eq!(counts.counts(), [(1, 3), (5, 3)]);
+        assert_eq!(counts.total, 6);
     }
 }
