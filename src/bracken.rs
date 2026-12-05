@@ -159,7 +159,7 @@ pub fn write_bracken_file(path: &str, records: &[BrackenRecord]) -> BrackenResul
             record.fraction_total_reads
         )?;
     }
-    writer.flush()?;
+    writer.finish()?;
     Ok(())
 }
 

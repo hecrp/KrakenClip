@@ -24,9 +24,18 @@ memory-stats = "1.2"
 colored = "3.1"
 rand = "0.10"
 chrono = "0.4"
-flate2 = "1"
 hashbrown = { version = "0.17", default-features = false }
 foldhash = { version = "0.2", default-features = false, features = ["std"] }
+# zlib-rs: pure-Rust zlib port, faster than the default miniz_oxide backend.
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+mimalloc = { version = "0.1", default-features = false, optional = true }
+
+[features]
+default = ["mimalloc"]
+# mimalloc as the global allocator. Much faster than musl's allocator (used by
+# the Alpine Docker image) and generally faster than glibc's for the many
+# small allocations made while parsing. Needs a C compiler to build.
+mimalloc = ["dep:mimalloc"]
 
 [dev-dependencies]
 criterion = "0.8"

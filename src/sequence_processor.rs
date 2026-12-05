@@ -41,7 +41,7 @@ pub fn process_sequence_files(
         stats.written_sequences += file_stats.written_sequences;
     }
 
-    writer.flush()?;
+    writer.finish()?;
     Ok(stats)
 }
 
@@ -111,8 +111,8 @@ pub fn process_paired_sequence_files(
         .into());
     }
 
-    writer_r1.flush()?;
-    writer_r2.flush()?;
+    writer_r1.finish()?;
+    writer_r2.finish()?;
     Ok(stats)
 }
 

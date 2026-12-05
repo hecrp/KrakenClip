@@ -2,7 +2,8 @@ FROM rust:1.86-alpine3.21 AS builder
 
 WORKDIR /app
 
-RUN apk add --no-cache musl-dev libc-dev
+# gcc builds the bundled mimalloc allocator.
+RUN apk add --no-cache musl-dev libc-dev gcc
 
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir -p src benches && \
