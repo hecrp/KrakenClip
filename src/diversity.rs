@@ -8,7 +8,7 @@ use rayon::prelude::*;
 
 use crate::bracken::{parse_bracken_file, BrackenRecord};
 use crate::io_util::open_buf_reader;
-use crate::krk_parser::{collect_flat_taxons, FlatTaxon};
+use crate::krk_parser::collect_flat_taxons;
 use crate::tabular::split_tabs_all;
 
 const BUFFER_SIZE: usize = 256 * 1024;
@@ -184,6 +184,12 @@ pub fn load_sample_counts_bracken(
     })
 }
 
+/// Load per-taxon counts from a Kraken report for beta diversity.
+///
+/// With a `level`, every taxon at exactly that rank contributes its clade
+/// reads (the reads classified at that rank or below). Without one, every
+/// classified taxon contributes its direct reads, so each read is counted
+/// exactly once. Unclassified reads are never counted.
 pub fn load_sample_counts_kreport(
     path: &str,
     sample_name: &str,
@@ -193,13 +199,19 @@ pub fn load_sample_counts_kreport(
     let mut counts = HashMap::new();
     let mut total = 0_u64;
     for row in rows {
-        // Prefer direct reads for diversity comparisons when available.
-        let value = if row.direct_reads > 0 {
-            row.direct_reads
-        } else {
+        if row.rank == "U" {
+            continue;
+        }
+        let value = if level.is_some() {
             row.clade_reads
+        } else {
+            row.direct_reads
         };
-        counts.insert(row.taxid, value);
+        if value == 0 {
+            continue;
+        }
+        let count = counts.entry(row.taxid).or_insert(0_u64);
+        *count = count.saturating_add(value);
         total = total.saturating_add(value);
     }
     Ok(SampleCounts {
@@ -344,15 +356,6 @@ pub fn default_sample_name(path: &str, index: usize) -> String {
         .unwrap_or_else(|| format!("sample_{}", index + 1))
 }
 
-#[allow(dead_code)]
-pub fn flat_taxon_count(row: &FlatTaxon) -> u64 {
-    if row.direct_reads > 0 {
-        row.direct_reads
-    } else {
-        row.clade_reads
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,6 +364,25 @@ mod tests {
     fn shannon_of_even_two_species() {
         let value = alpha_from_counts([50.0, 50.0], AlphaMetric::Shannon);
         assert!((value - 2.0_f64.ln()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn kreport_counts_use_clade_reads_at_exact_level() {
+        let mut report = tempfile::NamedTempFile::new().unwrap();
+        std::io::Write::write_all(
+            &mut report,
+            b"5.00\t5\t5\tU\t0\tunclassified\n95.00\t95\t0\tR\t1\troot\n95.00\t95\t15\tS\t3\t  A\n80.00\t80\t80\tS1\t4\t    A1\n",
+        )
+        .unwrap();
+        let path = report.path().to_str().unwrap();
+
+        let species = load_sample_counts_kreport(path, "x", Some("S")).unwrap();
+        assert_eq!(species.counts, HashMap::from([(3, 95)]));
+        assert_eq!(species.total, 95);
+
+        let all = load_sample_counts_kreport(path, "x", None).unwrap();
+        assert_eq!(all.counts, HashMap::from([(3, 15), (4, 80)]));
+        assert_eq!(all.total, 95);
     }
 
     #[test]

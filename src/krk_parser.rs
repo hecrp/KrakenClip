@@ -183,39 +183,47 @@ pub fn parse_line(
     string_cache: &mut StringCache,
     line_number: Option<usize>,
 ) -> Option<TaxonEntry> {
-    let mut tab_positions = [0_usize; 5];
+    // Standard reports have 6 columns; `--report-minimizer-data` reports have
+    // 8 (two minimizer columns before the rank). As in KrakenTools, the first
+    // three columns are percentage/clade/direct and the last three are
+    // rank/taxid/name, whatever comes in between.
+    const MAX_TABS: usize = 16;
+    let mut tab_positions = [0_usize; MAX_TABS];
     let mut tab_count = 0_usize;
     for pos in memchr_iter(TAB_CHAR, line) {
-        if tab_count == 5 {
+        if tab_count == MAX_TABS {
+            tab_count += 1;
             break;
         }
         tab_positions[tab_count] = pos;
         tab_count += 1;
     }
-    if tab_count < 5 {
+    if !(5..=MAX_TABS).contains(&tab_count) {
         if let Some(line_num) = line_number {
             eprintln!(
-                "Warning: Line {} does not have enough tab-separated fields (expected at least 5, found {})",
-                line_num, tab_count
+                "Warning: Line {} does not have the expected tab-separated fields (expected 6 or 8, found {})",
+                line_num,
+                tab_count + 1
             );
         }
         return None;
     }
 
+    let last = tab_count - 1;
     let field_starts = [
         0,
         tab_positions[0] + 1,
         tab_positions[1] + 1,
-        tab_positions[2] + 1,
-        tab_positions[3] + 1,
-        tab_positions[4] + 1,
+        tab_positions[last - 2] + 1,
+        tab_positions[last - 1] + 1,
+        tab_positions[last] + 1,
     ];
     let field_ends = [
         tab_positions[0],
         tab_positions[1],
         tab_positions[2],
-        tab_positions[3],
-        tab_positions[4],
+        tab_positions[last - 1],
+        tab_positions[last],
         line.len(),
     ];
 
@@ -511,7 +519,8 @@ pub struct FlatTaxon {
     pub depth: usize,
 }
 
-/// Stream flat taxon entries from a kreport, optionally filtering by rank code.
+/// Stream flat taxon entries from a kreport, optionally keeping only one exact
+/// rank code (`K` is accepted as an alias of `D`).
 pub fn iter_flat_taxons<F>(
     file_path: &str,
     rank_filter: Option<&str>,
@@ -529,7 +538,9 @@ where
 
     while buffer.read_line(&mut line_buffer)? {
         if let Some(entry) = parse_line(&line_buffer, &mut string_cache, Some(line_number)) {
-            if rank_filter.is_none_or(|rank| entry.rank == rank || entry.rank.starts_with(rank)) {
+            // Exact match: `S` must not also select `S1`/`S2` sub-ranks, whose
+            // reads are already contained in the parent species clade.
+            if rank_filter.is_none_or(|rank| entry.rank == rank) {
                 visit(FlatTaxon {
                     percentage: entry.percentage,
                     clade_reads: entry.clade_reads,
@@ -606,6 +617,39 @@ mod tests {
         assert_eq!(entry.rank, "P");
         assert_eq!(entry.taxid, 123);
         assert_eq!(entry.name, "Bacteria");
+    }
+
+    #[test]
+    fn parse_line_accepts_minimizer_report_columns() {
+        let test_line = b"40.00\t400\t350\t1200\t800\tS\t562\t    Escherichia coli\r";
+        let mut cache = StringCache::new();
+        let entry = parse_line(test_line, &mut cache, None).unwrap();
+        assert_eq!(entry.percentage, 40.0);
+        assert_eq!(entry.clade_reads, 400);
+        assert_eq!(entry.direct_reads, 350);
+        assert_eq!(entry.rank, "S");
+        assert_eq!(entry.taxid, 562);
+        assert_eq!(entry.name, "Escherichia coli");
+        assert_eq!(entry.depth, 2);
+    }
+
+    #[test]
+    fn parse_line_rejects_too_few_columns() {
+        let mut cache = StringCache::new();
+        assert!(parse_line(b"50.00\t1000\t500\tP\t123", &mut cache, None).is_none());
+    }
+
+    #[test]
+    fn flat_rank_filter_is_exact() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        std::io::Write::write_all(
+            &mut file,
+            b"100.00\t100\t0\tR\t1\troot\n100.00\t100\t50\tS\t3\t  A\n50.00\t50\t50\tS1\t4\t    A1\n",
+        )
+        .unwrap();
+        let rows = collect_flat_taxons(file.path().to_str().unwrap(), Some("S")).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].taxid, 3);
     }
 
     #[test]

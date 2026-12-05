@@ -109,6 +109,11 @@ krakenclip analyze sample.kreport --tax-id 562 --json sample.json
 
 Supports gzip inputs/outputs, paired-end (`--sequence2/--output2`), hierarchy (`--include-children/--include-parents` with `--report`), exclusion, statistics, and `--max`.
 
+- Read IDs are matched the way Kraken2 writes them: the header up to the first whitespace, also trying it without a trailing `/1` or `/2`.
+- Logs written with `kraken2 --use-names` (`Name (taxid N)`) are accepted.
+- `--max N` writes the first N selected records in input order (also with `--exclude`) and stops reading there.
+- Paired files are read in lockstep; mismatched mate IDs abort with an error.
+
 ### `abundance-matrix`
 
 | Format | Behavior |
@@ -119,6 +124,10 @@ Supports gzip inputs/outputs, paired-end (`--sequence2/--output2`), hierarchy (`
 | `krona` | `direct_reads` + taxonomy path fragments (single report) |
 
 MPA/Krona options: `--intermediate-ranks`, `--percentages`, `--keep-spaces`, `--display-header`.
+
+A single-report MPA gets the `#Classification` header only with `--display-header`; merged tables always have it. In Krona output, the direct reads of hidden intermediate ranks are credited to their nearest visible ancestor.
+
+Reports with the 8-column `--report-minimizer-data` layout are accepted everywhere.
 
 ### `combine-kreports`
 
@@ -154,6 +163,8 @@ krakenclip beta-diversity --input table.tsv --output beta.tsv --type tsv --cols 
 
 Samples are loaded in parallel; Bray–Curtis pairs are computed on the upper triangle.
 
+For kreports, `--level` compares the clade reads of taxa at exactly that rank (`S` does not include `S1`); without `--level`, the direct reads of every classified taxon are used.
+
 ### `make-kreport`
 
 Requires a condensed taxonomy file in `make_ktaxonomy.py` format (`taxid\t|\tparent\t|\trank\t|\tlevel\t|\tname`).
@@ -163,7 +174,7 @@ krakenclip make-kreport --log sample.kraken --taxonomy taxonomy.txt -o sample.kr
 krakenclip make-kreport --log sample.kraken --taxonomy taxonomy.txt -o sample.kreport --use-read-len
 ```
 
-Counts are aggregated from the log without storing read IDs.
+Counts are aggregated from the log without storing read IDs. As in a default Kraken2 report, only taxa with reads are written and children are sorted by clade reads. Taxids missing from the taxonomy are reported under root with rank `-` and a warning.
 
 ### `generate-test-data`
 

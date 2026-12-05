@@ -133,63 +133,73 @@ fn walk_mpa(
 }
 
 /// Build KrakenTools-compatible Krona rows for one report.
+///
+/// Rows carry direct reads. When intermediate ranks are hidden, the direct
+/// reads of a hidden taxon are credited to its nearest visible ancestor, so
+/// no reads are lost and none are attributed to an unrelated taxon.
 pub fn krona_rows(report: &KrakenReport, options: LineageOptions) -> Vec<KronaRow> {
     let mut rows = Vec::new();
+    let mut keep_empty = Vec::new();
     let mut stack: Vec<String> = Vec::new();
-    let mut pending_intermediate = 0_u64;
 
     if let Some(ref unclassified) = report.unclassified {
         walk_krona(
             unclassified,
             &mut stack,
             options,
+            None,
             &mut rows,
-            &mut pending_intermediate,
+            &mut keep_empty,
         );
     }
     walk_krona(
         &report.root,
         &mut stack,
         options,
+        None,
         &mut rows,
-        &mut pending_intermediate,
+        &mut keep_empty,
     );
-    rows
+
+    rows.into_iter()
+        .zip(keep_empty)
+        .filter(|(row, keep_empty)| row.count > 0 || *keep_empty)
+        .map(|(row, _)| row)
+        .collect()
 }
 
 fn walk_krona(
     node: &TaxonEntry,
     stack: &mut Vec<String>,
     options: LineageOptions,
+    visible_ancestor: Option<usize>,
     rows: &mut Vec<KronaRow>,
-    pending_intermediate: &mut u64,
+    keep_empty: &mut Vec<bool>,
 ) {
     let standard = is_standard_rank(&node.rank) || node.rank == "U";
     let include = options.intermediate_ranks || standard;
-    let pushed = if include {
-        stack.push(format_name(&node.name, false));
-        true
+
+    let row_for_children = if include {
+        stack.push(node.name.clone());
+        rows.push(KronaRow {
+            count: node.direct_reads,
+            path: stack.clone(),
+        });
+        // Leaves are emitted even without reads so the taxon stays visible.
+        keep_empty.push(node.children.is_empty());
+        Some(rows.len() - 1)
     } else {
-        *pending_intermediate = pending_intermediate.saturating_add(node.direct_reads);
-        false
+        if let Some(index) = visible_ancestor {
+            rows[index].count = rows[index].count.saturating_add(node.direct_reads);
+        }
+        visible_ancestor
     };
 
-    if include {
-        let count = node.direct_reads.saturating_add(*pending_intermediate);
-        *pending_intermediate = 0;
-        if count > 0 || node.children.is_empty() {
-            rows.push(KronaRow {
-                count,
-                path: stack.clone(),
-            });
-        }
-    }
-
     for child in &node.children {
-        walk_krona(child, stack, options, rows, pending_intermediate);
+        walk_krona(child, stack, options, row_for_children, rows, keep_empty);
     }
 
-    if pushed {
+    if include {
         stack.pop();
     }
 }
@@ -229,7 +239,7 @@ pub fn write_krona_file(
     writer.flush()
 }
 
-/// Merge multiple single-sample MPA tables by lineage path.
+/// Merge one or more single-sample MPA tables by lineage path.
 pub fn write_combined_mpa(
     reports: &[(String, KrakenReport)],
     output_file: &str,
@@ -250,11 +260,15 @@ pub fn write_combined_mpa(
 
     let file = File::create(output_file)?;
     let mut writer = BufWriter::with_capacity(BUFFER_SIZE, file);
-    write!(writer, "#Classification")?;
-    for (sample, _) in reports {
-        write!(writer, "\t{sample}")?;
+    // A single report follows kreport2mpa (header only on request); merged
+    // tables always need the header to name their sample columns.
+    if reports.len() > 1 || options.display_header {
+        write!(writer, "#Classification")?;
+        for (sample, _) in reports {
+            write!(writer, "\t{sample}")?;
+        }
+        writeln!(writer)?;
     }
-    writeln!(writer)?;
 
     for path in paths {
         write!(writer, "{path}")?;
@@ -322,6 +336,64 @@ mod tests {
         assert!(rows
             .iter()
             .any(|row| row.path == "d__Bacteria|s__Species_alpha" && row.value == 400.0));
+    }
+
+    #[test]
+    fn krona_credits_hidden_ranks_to_their_visible_ancestor() {
+        // PhylumA (P) -> SubphylumA (P1, 50 direct reads, hidden by default),
+        // followed by an unrelated PhylumB subtree.
+        let subphylum = TaxonEntry::new(50.0, 50, 50, "P1".to_string(), 11, "SubA".to_string(), 3);
+        let mut phylum_a =
+            TaxonEntry::new(50.0, 50, 0, "P".to_string(), 10, "PhylumA".to_string(), 2);
+        phylum_a.children.push(subphylum);
+        let species_b =
+            TaxonEntry::new(50.0, 50, 50, "S".to_string(), 21, "SpeciesB".to_string(), 3);
+        let mut phylum_b =
+            TaxonEntry::new(50.0, 50, 0, "P".to_string(), 20, "PhylumB".to_string(), 2);
+        phylum_b.children.push(species_b);
+        let mut bacteria =
+            TaxonEntry::new(100.0, 100, 0, "D".to_string(), 2, "Bacteria".to_string(), 1);
+        bacteria.children.push(phylum_a);
+        bacteria.children.push(phylum_b);
+        let mut root = TaxonEntry::new(100.0, 100, 0, "R".to_string(), 1, "root".to_string(), 0);
+        root.children.push(bacteria);
+        let report = KrakenReport {
+            index: crate::krk_parser::TaxonIndex::from_tree(&root, None),
+            root,
+            unclassified: None,
+        };
+
+        let path = |parts: &[&str]| parts.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        let rows = krona_rows(&report, LineageOptions::default());
+        assert_eq!(
+            rows,
+            vec![
+                KronaRow {
+                    count: 50,
+                    path: path(&["root", "Bacteria", "PhylumA"]),
+                },
+                KronaRow {
+                    count: 50,
+                    path: path(&["root", "Bacteria", "PhylumB", "SpeciesB"]),
+                },
+            ]
+        );
+
+        let with_intermediate = krona_rows(
+            &report,
+            LineageOptions {
+                intermediate_ranks: true,
+                ..LineageOptions::default()
+            },
+        );
+        assert!(with_intermediate.contains(&KronaRow {
+            count: 50,
+            path: path(&["root", "Bacteria", "PhylumA", "SubA"]),
+        }));
+        assert_eq!(
+            with_intermediate.iter().map(|row| row.count).sum::<u64>(),
+            100
+        );
     }
 
     #[test]

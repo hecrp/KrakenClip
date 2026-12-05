@@ -69,6 +69,7 @@ fn benchmark_log_and_extract(c: &mut Criterion) {
                 black_box(&readids),
                 black_box(output.to_str().unwrap()),
                 false,
+                None,
             )
             .expect("extract")
         })
@@ -82,6 +83,7 @@ fn benchmark_log_and_extract(c: &mut Criterion) {
                 black_box(&readids),
                 black_box(gz_out.to_str().unwrap()),
                 false,
+                None,
             )
             .expect("extract gz")
         })
@@ -226,6 +228,7 @@ fn benchmark_gzip_helper(c: &mut Criterion) {
                 black_box(&readids),
                 black_box(output.to_str().unwrap()),
                 false,
+                None,
             )
             .unwrap()
         })

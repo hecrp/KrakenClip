@@ -171,7 +171,9 @@ struct BetaDiversityArgs {
     /// Input type: bracken, kreport, or tsv
     #[arg(long = "type", default_value = "bracken")]
     input_type: String,
-    /// Taxonomic level filter for kreport inputs
+    /// Rank code for kreport inputs (e.g. S, G). With a level, the clade reads
+    /// of taxa at exactly that rank are compared; without one, the direct reads
+    /// of every classified taxon are used.
     #[arg(long)]
     level: Option<String>,
     /// Category,count columns for generic TSV inputs
@@ -252,7 +254,7 @@ fn run_analyze(args: AnalyzeArgs) -> Result<(), Box<dyn Error>> {
 fn run_extract(args: ExtractArgs) -> Result<(), Box<dyn Error>> {
     if args.sequence2.is_some() != args.output2.is_some() {
         return Err(
-            "Error: --sequence2/--s2 and --output2/--o2 must be provided together for paired-end extraction."
+            "--sequence2/--s2 and --output2/--o2 must be provided together for paired-end extraction."
                 .into(),
         );
     }
@@ -268,7 +270,7 @@ fn run_extract(args: ExtractArgs) -> Result<(), Box<dyn Error>> {
         })
         .collect::<Result<_, _>>()?;
     if taxids.is_empty() {
-        return Err("Error: at least one taxid is required".into());
+        return Err("at least one taxid is required".into());
     }
 
     let original_taxids = taxids.clone();
@@ -301,32 +303,22 @@ fn run_extract(args: ExtractArgs) -> Result<(), Box<dyn Error>> {
             expanded_count
         );
     } else if (args.include_children || args.include_parents) && args.report.is_none() {
-        return Err("Error: A report file (--report) is required when using --include-children or --include-parents options.".into());
+        return Err("A report file (--report) is required when using --include-children or --include-parents options.".into());
     }
 
     let want_stats = args.stats_output.is_some();
-    let mut taxid_readid_map: HashMap<u32, HashSet<String>> = HashMap::new();
-    let mut readids = if want_stats {
+    let mut taxid_counts: HashMap<u32, u64> = HashMap::new();
+    let readids = if want_stats {
         logkrk_parser::parse_kraken_output_with_taxids(
             &args.log,
             &expanded_taxids,
-            &mut taxid_readid_map,
+            &mut taxid_counts,
         )
         .map_err(|e| format!("Error parsing Kraken2 log file: {}", e))?
     } else {
         logkrk_parser::parse_kraken_output(&args.log, &expanded_taxids)
             .map_err(|e| format!("Error parsing Kraken2 log file: {}", e))?
     };
-
-    if let Some(max_reads) = args.max_reads {
-        if readids.len() > max_reads {
-            let mut limited = HashSet::with_capacity(max_reads);
-            for id in readids.into_iter().take(max_reads) {
-                limited.insert(id);
-            }
-            readids = limited;
-        }
-    }
 
     let stats = if let (Some(sequence2), Some(output2)) = (&args.sequence2, &args.output2) {
         sequence_processor::process_paired_sequence_files(
@@ -336,6 +328,7 @@ fn run_extract(args: ExtractArgs) -> Result<(), Box<dyn Error>> {
             &args.output,
             output2,
             args.exclude,
+            args.max_reads,
         )
         .map_err(|e| std::io::Error::other(e.to_string()))?
     } else {
@@ -344,6 +337,7 @@ fn run_extract(args: ExtractArgs) -> Result<(), Box<dyn Error>> {
             &readids,
             &args.output,
             args.exclude,
+            args.max_reads,
         )
         .map_err(|e| std::io::Error::other(e.to_string()))?
     };
@@ -359,13 +353,7 @@ fn run_extract(args: ExtractArgs) -> Result<(), Box<dyn Error>> {
     );
 
     if let Some(ref stats_file) = args.stats_output {
-        generate_statistics_file(
-            stats_file,
-            &taxid_readid_map,
-            &original_taxids,
-            stats.total_sequences,
-            &args,
-        )?;
+        generate_statistics_file(stats_file, &taxid_counts, &original_taxids, stats, &args)?;
         println!("Statistics written to {}", stats_file);
     }
     Ok(())
@@ -373,22 +361,24 @@ fn run_extract(args: ExtractArgs) -> Result<(), Box<dyn Error>> {
 
 fn generate_statistics_file(
     stats_file: &str,
-    taxid_readid_map: &HashMap<u32, HashSet<String>>,
+    taxid_counts: &HashMap<u32, u64>,
     original_taxids: &HashSet<u32>,
-    total_sequences: usize,
+    process_stats: sequence_processor::ProcessStats,
     args: &ExtractArgs,
 ) -> Result<(), Box<dyn Error>> {
     let file = File::create(stats_file)?;
     let mut writer = BufWriter::with_capacity(BUFFER_SIZE, file);
-    let mut total_extracted = 0;
+    let total_sequences = process_stats.total_sequences;
+    // Reads assigned to the selected taxids in the Kraken log. Per-taxid
+    // percentages are relative to this total.
+    let mut total_matched = 0_u64;
     let mut total_original_taxids = 0;
     let mut total_expanded_taxids = 0;
     let mut orig_sequences = 0;
     let mut expanded_sequences = 0;
-    let mut stats: Vec<(u32, usize, bool)> = Vec::with_capacity(taxid_readid_map.len());
-    for (taxid, readids) in taxid_readid_map {
-        let count = readids.len();
-        total_extracted += count;
+    let mut stats: Vec<(u32, u64, bool)> = Vec::with_capacity(taxid_counts.len());
+    for (taxid, &count) in taxid_counts {
+        total_matched += count;
         let is_original = original_taxids.contains(taxid);
         if is_original {
             total_original_taxids += 1;
@@ -399,9 +389,10 @@ fn generate_statistics_file(
         }
         stats.push((*taxid, count, is_original));
     }
-    stats.sort_by_key(|entry| std::cmp::Reverse(entry.1));
-    let percent_extracted = if total_sequences > 0 {
-        (total_extracted as f64 / total_sequences as f64) * 100.0
+    stats.sort_by_key(|entry| (std::cmp::Reverse(entry.1), entry.0));
+    let written = process_stats.written_sequences;
+    let percent_written = if total_sequences > 0 {
+        (written as f64 / total_sequences as f64) * 100.0
     } else {
         0.0
     };
@@ -416,11 +407,19 @@ fn generate_statistics_file(
     writeln!(writer, "# Include children: {}", args.include_children)?;
     writeln!(writer, "# Include parents: {}", args.include_parents)?;
     writeln!(writer, "# Exclude mode: {}", args.exclude)?;
-    writeln!(writer, "# Total sequences in input: {}", total_sequences)?;
+    if let Some(max_reads) = args.max_reads {
+        writeln!(writer, "# Max records: {}", max_reads)?;
+    }
+    writeln!(writer, "# Total sequences read: {}", total_sequences)?;
     writeln!(
         writer,
-        "# Total sequences extracted: {} ({:.2}%)",
-        total_extracted, percent_extracted
+        "# Total sequences written: {} ({:.2}%)",
+        written, percent_written
+    )?;
+    writeln!(
+        writer,
+        "# Reads matching taxids in Kraken output: {}",
+        total_matched
     )?;
     writeln!(
         writer,
@@ -438,8 +437,8 @@ fn generate_statistics_file(
         "taxid,sequences,percent_of_extracted,percent_of_total,is_original"
     )?;
     for (taxid, count, is_original) in stats {
-        let percent_of_extracted = if total_extracted > 0 {
-            (count as f64 / total_extracted as f64) * 100.0
+        let percent_of_extracted = if total_matched > 0 {
+            (count as f64 / total_matched as f64) * 100.0
         } else {
             0.0
         };

@@ -51,13 +51,35 @@ pub fn parse_kraken_output(
     Ok(parse_kraken_log(kraken_output, save_taxids, None)?)
 }
 
-/// Parse a Kraken log and optionally populate taxid -> read ID statistics.
+/// Parse a Kraken log and also count the matching reads per taxid.
 pub fn parse_kraken_output_with_taxids(
     kraken_output: &str,
     save_taxids: &HashSet<u32>,
-    taxid_readid_map: &mut HashMap<u32, HashSet<String>>,
+    taxid_counts: &mut HashMap<u32, u64>,
 ) -> KrakenResult<HashSet<String>> {
-    parse_kraken_log(kraken_output, save_taxids, Some(taxid_readid_map))
+    parse_kraken_log(kraken_output, save_taxids, Some(taxid_counts))
+}
+
+/// Parse the taxid column of a Kraken2 classification log.
+///
+/// Accepts a plain taxid (`562`) and the `--use-names` form
+/// (`Escherichia coli (taxid 562)`).
+pub fn parse_log_taxid(field: &[u8]) -> Option<u32> {
+    let field = field.trim_ascii();
+    if let Some(taxid) = parse_digits(field) {
+        return Some(taxid);
+    }
+    const MARKER: &[u8] = b"(taxid ";
+    let start = field
+        .windows(MARKER.len())
+        .rposition(|window| window == MARKER)?
+        + MARKER.len();
+    let inner = field[start..].strip_suffix(b")")?;
+    parse_digits(inner.trim_ascii())
+}
+
+fn parse_digits(bytes: &[u8]) -> Option<u32> {
+    std::str::from_utf8(bytes).ok()?.parse().ok()
 }
 
 /// Aggregate direct counts per taxid from a Kraken classification log.
@@ -102,8 +124,7 @@ pub fn aggregate_taxid_counts(
         } else {
             buffer.len()
         };
-        let taxid_str = std::str::from_utf8(&buffer[taxid_start..taxid_end])?;
-        let Ok(taxid) = taxid_str.parse::<u32>() else {
+        let Some(taxid) = parse_log_taxid(&buffer[taxid_start..taxid_end]) else {
             continue;
         };
 
@@ -120,11 +141,8 @@ pub fn aggregate_taxid_counts(
             1
         };
 
-        *counts.entry(taxid).or_insert(0) = counts
-            .get(&taxid)
-            .copied()
-            .unwrap_or(0_u64)
-            .saturating_add(increment);
+        let count = counts.entry(taxid).or_insert(0_u64);
+        *count = count.saturating_add(increment);
     }
 
     Ok(counts)
@@ -141,7 +159,7 @@ fn parse_read_length(field: &str) -> u64 {
 fn parse_kraken_log(
     kraken_output: &str,
     save_taxids: &HashSet<u32>,
-    mut taxid_readid_map: Option<&mut HashMap<u32, HashSet<String>>>,
+    mut taxid_counts: Option<&mut HashMap<u32, u64>>,
 ) -> KrakenResult<HashSet<String>> {
     let estimated_results = save_taxids.len().saturating_mul(1000).max(1024);
     let mut save_readids = HashSet::with_capacity(estimated_results);
@@ -183,8 +201,7 @@ fn parse_kraken_log(
             buffer.len()
         };
 
-        let taxid_str = std::str::from_utf8(&buffer[taxid_start..taxid_end])?;
-        let Ok(taxid) = taxid_str.parse::<u32>() else {
+        let Some(taxid) = parse_log_taxid(&buffer[taxid_start..taxid_end]) else {
             continue;
         };
 
@@ -196,18 +213,54 @@ fn parse_kraken_log(
         let readid_end = tab_positions[1];
         let readid = std::str::from_utf8(&buffer[readid_start..readid_end])?.to_string();
 
-        if let Some(map) = taxid_readid_map.as_mut() {
-            map.entry(taxid)
-                .or_insert_with(|| {
-                    let mut set = HashSet::new();
-                    set.reserve(256);
-                    set
-                })
-                .insert(readid.clone());
+        if save_readids.insert(readid) {
+            if let Some(counts) = taxid_counts.as_mut() {
+                *counts.entry(taxid).or_insert(0) += 1;
+            }
         }
-
-        save_readids.insert(readid);
     }
 
     Ok(save_readids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    #[test]
+    fn parses_plain_and_named_taxids() {
+        assert_eq!(parse_log_taxid(b"562"), Some(562));
+        assert_eq!(parse_log_taxid(b" 562 "), Some(562));
+        assert_eq!(parse_log_taxid(b"Escherichia coli (taxid 562)"), Some(562));
+        assert_eq!(parse_log_taxid(b"unclassified (taxid 0)"), Some(0));
+        assert_eq!(
+            parse_log_taxid(b"Weird (taxid 1) name (taxid 42)"),
+            Some(42)
+        );
+        assert_eq!(parse_log_taxid(b"Escherichia coli"), None);
+        assert_eq!(parse_log_taxid(b"name (taxid abc)"), None);
+        assert_eq!(parse_log_taxid(b""), None);
+    }
+
+    #[test]
+    fn use_names_logs_are_selected_and_aggregated() {
+        let mut log = NamedTempFile::new().unwrap();
+        write!(
+            log,
+            "C\tr1\tSpecies alpha (taxid 3)\t4\t3:4\nC\tr2\tSpecies beta (taxid 4)\t4\t4:4\nU\tr3\tunclassified (taxid 0)\t4\t0:4\n"
+        )
+        .unwrap();
+        let path = log.path().to_str().unwrap();
+
+        let mut per_taxid = HashMap::new();
+        let ids =
+            parse_kraken_output_with_taxids(path, &HashSet::from([3]), &mut per_taxid).unwrap();
+        assert_eq!(ids, HashSet::from(["r1".to_string()]));
+        assert_eq!(per_taxid, HashMap::from([(3, 1)]));
+
+        let counts = aggregate_taxid_counts(path, false).unwrap();
+        assert_eq!(counts, HashMap::from([(3, 1), (4, 1), (0, 1)]));
+    }
 }

@@ -456,3 +456,346 @@ fn make_kreport_from_log_and_taxonomy() {
     assert!(report.contains("Species alpha"));
     assert!(report.contains("\t3\t"));
 }
+
+fn write_file(directory: &Path, name: &str, contents: &str) -> PathBuf {
+    let path = directory.join(name);
+    fs::write(&path, contents).unwrap();
+    path
+}
+
+fn headers(path: &Path) -> Vec<String> {
+    fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .filter(|line| line.starts_with('@'))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn extract_matches_kraken_ids_regardless_of_suffix_or_description() {
+    let directory = tempdir().unwrap();
+    // Kraken2 strips `/1` for pairs and keeps everything up to whitespace.
+    let log = write_file(
+        directory.path(),
+        "k.log",
+        "C\tr1\t3\t4\t3:4\nC\tm64011/123/ccs\t3\t4\t3:4\nC\tr3\t9\t4\t9:4\n",
+    );
+    let reads = write_file(
+        directory.path(),
+        "r.fastq",
+        "@r1/1 extra description\nACGT\n+\n!!!!\n@m64011/123/ccs\nACGT\n+\n!!!!\n@r3\tdesc\nACGT\n+\n!!!!\n",
+    );
+    let out = directory.path().join("out.fastq");
+    let output = run(&[
+        "extract",
+        reads.to_str().unwrap(),
+        log.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+        "--taxids",
+        "3",
+    ]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert_eq!(
+        headers(&out),
+        vec!["@r1/1 extra description", "@m64011/123/ccs"]
+    );
+}
+
+#[test]
+fn extract_max_keeps_first_records_in_input_order() {
+    let directory = tempdir().unwrap();
+    let log = write_file(
+        directory.path(),
+        "k.log",
+        "C\ta\t3\t1\t3:1\nC\tb\t3\t1\t3:1\nC\tc\t9\t1\t9:1\nC\td\t9\t1\t9:1\nC\te\t3\t1\t3:1\n",
+    );
+    let reads = write_file(
+        directory.path(),
+        "r.fastq",
+        "@a\nA\n+\n!\n@b\nA\n+\n!\n@c\nA\n+\n!\n@d\nA\n+\n!\n@e\nA\n+\n!\n",
+    );
+
+    let included = directory.path().join("included.fastq");
+    let output = run(&[
+        "extract",
+        reads.to_str().unwrap(),
+        log.to_str().unwrap(),
+        "--output",
+        included.to_str().unwrap(),
+        "--taxids",
+        "3",
+        "--max",
+        "2",
+    ]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert_eq!(headers(&included), vec!["@a", "@b"]);
+
+    let excluded = directory.path().join("excluded.fastq");
+    let output = run(&[
+        "extract",
+        reads.to_str().unwrap(),
+        log.to_str().unwrap(),
+        "--output",
+        excluded.to_str().unwrap(),
+        "--taxids",
+        "3",
+        "--exclude",
+        "--max",
+        "1",
+    ]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert_eq!(headers(&excluded), vec!["@c"]);
+}
+
+#[test]
+fn extract_accepts_logs_written_with_use_names() {
+    let directory = tempdir().unwrap();
+    let log = write_file(
+        directory.path(),
+        "named.log",
+        "C\tread1\tSpecies alpha (taxid 3)\t4\t3:4\nC\tread2\tSpecies beta (taxid 4)\t4\t4:4\nU\tread3\tunclassified (taxid 0)\t4\t0:4\n",
+    );
+    let out = directory.path().join("out.fastq");
+    let output = run(&[
+        "extract",
+        fixture("reads.fastq").to_str().unwrap(),
+        log.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+        "--taxids",
+        "3",
+    ]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert_eq!(headers(&out), vec!["@read1 description"]);
+}
+
+#[test]
+fn extract_rejects_out_of_sync_pairs() {
+    let directory = tempdir().unwrap();
+    let r1 = write_file(
+        directory.path(),
+        "r1.fastq",
+        "@read1/1\nA\n+\n!\n@read2/1\nA\n+\n!\n",
+    );
+    let r2 = write_file(
+        directory.path(),
+        "r2.fastq",
+        "@read1/2\nA\n+\n!\n@read3/2\nA\n+\n!\n",
+    );
+    let output = run(&[
+        "extract",
+        r1.to_str().unwrap(),
+        fixture("kraken.log").to_str().unwrap(),
+        "--sequence2",
+        r2.to_str().unwrap(),
+        "--output",
+        directory.path().join("o1.fastq").to_str().unwrap(),
+        "--output2",
+        directory.path().join("o2.fastq").to_str().unwrap(),
+        "--taxids",
+        "3",
+    ]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8(output.stderr)
+        .unwrap()
+        .contains("out of sync"));
+}
+
+#[test]
+fn extract_stats_report_written_records() {
+    let directory = tempdir().unwrap();
+    let stats_file = directory.path().join("stats.csv");
+    let output = run(&[
+        "extract",
+        fixture("reads.fastq").to_str().unwrap(),
+        fixture("kraken.log").to_str().unwrap(),
+        "--output",
+        directory.path().join("out.fastq").to_str().unwrap(),
+        "--taxids",
+        "3",
+        "--exclude",
+        "--stats-output",
+        stats_file.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let stats = fs::read_to_string(stats_file).unwrap();
+    assert!(stats.contains("# Total sequences read: 3"), "{stats}");
+    assert!(
+        stats.contains("# Total sequences written: 2 (66.67%)"),
+        "{stats}"
+    );
+    assert!(
+        stats.contains("# Reads matching taxids in Kraken output: 1"),
+        "{stats}"
+    );
+    assert!(stats.contains("\n3,1,100.0000,33.3333,true"), "{stats}");
+}
+
+#[test]
+fn analyze_reads_reports_with_minimizer_columns() {
+    let directory = tempdir().unwrap();
+    let report = write_file(
+        directory.path(),
+        "minimizer.kreport",
+        "10.00\t100\t100\t0\t0\tU\t0\tunclassified\n90.00\t900\t0\t50\t40\tR\t1\troot\n40.00\t400\t400\t30\t20\tS\t3\t  Species alpha\n",
+    );
+    let output = run(&["analyze", report.to_str().unwrap(), "--tax-id", "3"]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("Species alpha"), "{stdout}");
+    assert!(!stdout.contains("not found"), "{stdout}");
+}
+
+#[test]
+fn mpa_header_is_optional_for_single_reports() {
+    let directory = tempdir().unwrap();
+    let plain = directory.path().join("plain.mpa");
+    let output = run(&[
+        "abundance-matrix",
+        fixture("report_a.txt").to_str().unwrap(),
+        "--output",
+        plain.to_str().unwrap(),
+        "--format",
+        "mpa",
+    ]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(!fs::read_to_string(&plain).unwrap().starts_with('#'));
+
+    let with_header = directory.path().join("header.mpa");
+    let output = run(&[
+        "abundance-matrix",
+        fixture("report_a.txt").to_str().unwrap(),
+        "--output",
+        with_header.to_str().unwrap(),
+        "--format",
+        "mpa",
+        "--display-header",
+    ]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(fs::read_to_string(&with_header)
+        .unwrap()
+        .starts_with("#Classification\treport_a\n"));
+
+    let merged = directory.path().join("merged.mpa");
+    let output = run(&[
+        "abundance-matrix",
+        fixture("report_a.txt").to_str().unwrap(),
+        fixture("report_b.txt").to_str().unwrap(),
+        "--output",
+        merged.to_str().unwrap(),
+        "--format",
+        "mpa",
+    ]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(fs::read_to_string(&merged)
+        .unwrap()
+        .starts_with("#Classification\treport_a\treport_b\n"));
+}
+
+#[test]
+fn krona_never_moves_reads_to_unrelated_taxa() {
+    let directory = tempdir().unwrap();
+    let report = write_file(
+        directory.path(),
+        "intermediate.kreport",
+        "100.00\t100\t0\tR\t1\troot\n100.00\t100\t0\tD\t2\t  Bacteria\n50.00\t50\t0\tP\t10\t    PhylumA\n50.00\t50\t50\tP1\t11\t      SubphylumA\n50.00\t50\t0\tP\t20\t    PhylumB\n50.00\t50\t50\tS\t21\t      SpeciesB\n",
+    );
+    let krona = directory.path().join("out.krona");
+    let output = run(&[
+        "abundance-matrix",
+        report.to_str().unwrap(),
+        "--output",
+        krona.to_str().unwrap(),
+        "--format",
+        "krona",
+    ]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert_eq!(
+        fs::read_to_string(krona).unwrap(),
+        "50\troot\tBacteria\tPhylumA\n50\troot\tBacteria\tPhylumB\tSpeciesB\n"
+    );
+}
+
+#[test]
+fn make_kreport_keeps_unknown_taxids_and_skips_empty_taxa() {
+    let directory = tempdir().unwrap();
+    let taxonomy = write_file(
+        directory.path(),
+        "taxonomy.txt",
+        "1\t|\t1\t|\tR\t|\t0\t|\troot\n2\t|\t1\t|\tD\t|\t1\t|\tBacteria\n3\t|\t2\t|\tS\t|\t2\t|\tSp alpha\n4\t|\t2\t|\tS\t|\t2\t|\tSp zero\n5\t|\t2\t|\tS\t|\t2\t|\tSp beta\n",
+    );
+    let log = write_file(
+        directory.path(),
+        "k.log",
+        "C\tr1\t3\t4\t3:4\nC\tr2\t999\t4\t999:4\nU\tr3\t0\t4\t0:4\nC\tr4\t5\t4\t5:4\nC\tr5\t5\t4\t5:4\n",
+    );
+    let out = directory.path().join("made.kreport");
+    let output = run(&[
+        "make-kreport",
+        "--log",
+        log.to_str().unwrap(),
+        "--taxonomy",
+        taxonomy.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(String::from_utf8(output.stderr).unwrap().contains("999"));
+    assert_eq!(
+        fs::read_to_string(out).unwrap(),
+        "20.00\t1\t1\tU\t0\tunclassified\n\
+         80.00\t4\t0\tR\t1\troot\n\
+         60.00\t3\t0\tD\t2\t  Bacteria\n\
+         40.00\t2\t2\tS\t5\t    Sp beta\n\
+         20.00\t1\t1\tS\t3\t    Sp alpha\n\
+         20.00\t1\t1\t-\t999\t  taxid_999\n"
+    );
+}
+
+#[test]
+fn beta_diversity_kreport_level_ignores_subranks() {
+    let directory = tempdir().unwrap();
+    let with_strain = write_file(
+        directory.path(),
+        "a.kreport",
+        "100.00\t100\t0\tR\t1\troot\n100.00\t100\t50\tS\t3\t  A\n50.00\t50\t50\tS1\t4\t    A1\n",
+    );
+    let without_strain = write_file(
+        directory.path(),
+        "b.kreport",
+        "100.00\t100\t0\tR\t1\troot\n100.00\t100\t100\tS\t3\t  A\n",
+    );
+    let out = directory.path().join("beta.tsv");
+    let output = run(&[
+        "beta-diversity",
+        "--input",
+        with_strain.to_str().unwrap(),
+        without_strain.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+        "--type",
+        "kreport",
+        "--level",
+        "S",
+    ]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert_eq!(
+        fs::read_to_string(out).unwrap(),
+        "sample\ta\tb\na\t0.000\t0.000\nb\t0.000\t0.000\n"
+    );
+}
+
+#[test]
+fn alpha_diversity_stdout_is_only_the_value() {
+    let output = run(&[
+        "alpha-diversity",
+        "--input",
+        fixture("bracken_sample.tsv").to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 1, "{stdout:?}");
+    stdout.trim().parse::<f64>().unwrap();
+}
