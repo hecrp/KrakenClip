@@ -23,7 +23,7 @@ KrakenClip implements functionality inspired by [KrakenTools](https://github.com
 - **Parallel report combination** (`combine-kreports`) with per-sample columns or aggregated output
 - **Bracken filtering** and **alpha/beta diversity** (Shannon, Berger–Parker, Simpson, Fisher, richness, Pielou, Chao1; Bray–Curtis, Jaccard, Aitchison)
 - **`make-kreport`** from classification logs + condensed taxonomy, and **`make-ktaxonomy`** to build that taxonomy
-- **`filter-kreport`**: drop false-positive taxa by distinct minimizers (Kraken2 `--report-minimizer-data`) or unique k-mers (KrakenUniq)
+- **`filter-kreport`**: drop false-positive taxa by distinct minimizers (Kraken2 `--report-minimizer-data`) or unique k-mers (KrakenUniq), and contaminants seen in negative controls
 - **`reclassify`**: re-call Kraken2 output at any `--confidence` offline, identical to re-running Kraken2
 - **Rank-code repair**: domains that Kraken2 ≤ 2.1.6 reports as `R2` with NCBI's 2025 taxonomy are read as `D`, and the letterless codes of Kraken2 2.1.3 builds are fixed
 - **Criterion benches** and synthetic generators for reports, Bracken tables, and logs
@@ -99,7 +99,7 @@ Commands:
   abundance-matrix    Generates abundance matrices / BIOM / MPA / Krona / CAMI
   combine-kreports    Combines multiple Kraken2 reports into one
   filter-bracken      Filters Bracken abundance tables
-  filter-kreport      Drops report taxa with too little minimizer evidence
+  filter-kreport      Drops taxa with weak k-mer evidence or found in controls
   alpha-diversity     Computes alpha diversity from Bracken output
   beta-diversity      Computes Bray–Curtis beta diversity
   make-kreport        Builds a Kraken report from a log + taxonomy
@@ -238,6 +238,16 @@ krakenclip filter-kreport sample.kreport -o sample.filtered.kreport \
 - Thresholds: `--min-distinct-minimizers` (column 5 of a `--report-minimizer-data` report, or KrakenUniq's unique k-mers), `--min-reads` (clade reads) and `--min-distinct-per-read`. `--ranks S,G` restricts filtering to those rank codes (`S` also covers `S1`, …); unclassified and root are always kept.
 - A taxon is dropped when it fails and no descendant is kept; its direct reads move to its nearest kept ancestor, so clade counts, percentages and the total are unchanged. Kept lines are copied byte for byte except for the direct-read column.
 - Thresholds depend on the database, read length and sequencing depth: calibrate them with negative controls rather than reusing published values.
+
+Negative controls (extraction blanks, no-template controls) remove contamination from reagents and the lab:
+
+```bash
+krakenclip filter-kreport sample.kreport -o sample.clean.kreport \
+  --control blank1.kreport --control blank2.kreport --control-fold 10 --ranks S
+```
+
+- A taxon is kept only if its share of the sample's reads (clade reads over all reads, unclassified included) is at least `--control-fold` (default 1) times its highest share in any control: the reads-per-million ratio used in clinical metagenomics. Taxa absent from the controls pass.
+- Controls may be Kraken2 or KrakenUniq reports and combine with the thresholds above; dropped taxa move their reads to kept ancestors in the same way.
 
 ### `reclassify`
 

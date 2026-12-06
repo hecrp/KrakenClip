@@ -1,4 +1,4 @@
-//! Filter report taxa by minimizer evidence.
+//! Filter report taxa by minimizer evidence and negative controls.
 //!
 //! False-positive taxa in Kraken2 reports typically gather their reads from
 //! a handful of k-mers: many reads, few distinct minimizers. Kraken2's
@@ -7,6 +7,12 @@
 //! the clade's unique k-mers (column 4); filtering on them is the usual
 //! remedy (Breitwieser et al. 2018; Lu et al. 2022). Thresholds depend on the
 //! database, read length and depth, so calibrate them with negative controls.
+//!
+//! Negative controls (extraction blanks, no-template controls) catch
+//! contamination from reagents and the lab: with control reports, a taxon is
+//! kept only if its share of the sample's reads is at least `control_fold`
+//! times its highest share in any control, the reads-per-million ratio used
+//! in clinical metagenomics. Taxa absent from the controls pass.
 //!
 //! A taxon is dropped when it fails a threshold and no descendant is kept;
 //! its direct reads move to its nearest kept ancestor. Clade counts,
@@ -17,8 +23,9 @@
 use std::error::Error;
 use std::io::{BufRead, Write};
 
+use crate::hash::FastMap;
 use crate::io_util::{open_buf_reader, open_buf_writer};
-use crate::krk_parser::parse_line;
+use crate::krk_parser::{iter_flat_taxons, parse_line};
 use crate::ranks::RankNormalizer;
 
 #[derive(Debug, Clone, Default)]
@@ -32,6 +39,56 @@ pub struct ReportFilter {
     /// Only taxa whose rank code starts with one of these are filtered
     /// (`S` covers `S1`, `S2`, ...); empty filters every rank.
     pub ranks: Vec<String>,
+    /// Negative controls: taxa must reach `control_fold` times their share
+    /// of reads in the controls.
+    pub controls: Option<ControlProfile>,
+    pub control_fold: f64,
+}
+
+/// Highest share of all reads (clade reads / reads, unclassified
+/// included) of each taxon in a set of negative-control reports.
+#[derive(Debug, Clone, Default)]
+pub struct ControlProfile {
+    shares: FastMap<u32, f64>,
+}
+
+impl ControlProfile {
+    /// Read Kraken2 or KrakenUniq reports of negative controls.
+    pub fn from_reports(paths: &[String]) -> Result<Self, Box<dyn Error>> {
+        let mut profile = Self::default();
+        for path in paths {
+            let mut clades: Vec<(u32, u64)> = Vec::new();
+            let mut total = 0_u64;
+            let mut top_depth = usize::MAX;
+            iter_flat_taxons(path, None, |taxon| {
+                // Reads: the clades of the top-level rows (root and
+                // unclassified).
+                if taxon.depth < top_depth {
+                    top_depth = taxon.depth;
+                    total = 0;
+                }
+                if taxon.depth == top_depth {
+                    total += taxon.clade_reads;
+                }
+                clades.push((taxon.taxid, taxon.clade_reads));
+            })
+            .map_err(|error| format!("Error reading control report '{path}': {error}"))?;
+            if total == 0 {
+                continue;
+            }
+            for (taxid, clade) in clades {
+                let share = clade as f64 / total as f64;
+                let highest = profile.shares.entry(taxid).or_insert(0.0);
+                *highest = highest.max(share);
+            }
+        }
+        Ok(profile)
+    }
+
+    /// Highest share of reads of `taxid` in the controls (0 if absent).
+    pub fn share(&self, taxid: u32) -> f64 {
+        self.shares.get(&taxid).copied().unwrap_or(0.0)
+    }
 }
 
 /// Totals of a [`filter_report`] run.
@@ -82,9 +139,9 @@ impl ReportFilter {
                 .any(|prefix| rank.starts_with(prefix.as_str()))
     }
 
-    /// Whether `taxon` passes; `None` when a minimizer threshold applies but
-    /// the report has no minimizer data.
-    fn passes(&self, taxon: &Taxon) -> Option<bool> {
+    /// Whether `taxon` passes in a sample of `total_reads`; `None` when a
+    /// minimizer threshold applies but the report has no minimizer data.
+    fn passes(&self, taxon: &Taxon, total_reads: u64) -> Option<bool> {
         if taxon.taxid <= 1
             || taxon.rank == "U"
             || taxon.rank == "R"
@@ -94,6 +151,16 @@ impl ReportFilter {
         }
         if self.min_reads.is_some_and(|min| taxon.clade_reads < min) {
             return Some(false);
+        }
+        if let Some(controls) = &self.controls {
+            let control = controls.share(taxon.taxid);
+            let share = match total_reads {
+                0 => 0.0,
+                total => taxon.clade_reads as f64 / total as f64,
+            };
+            if control > 0.0 && share < self.control_fold * control {
+                return Some(false);
+            }
         }
         if self.min_distinct.is_some() || self.min_distinct_per_read.is_some() {
             let distinct = taxon.distinct?;
@@ -183,12 +250,20 @@ pub fn filter_report(
     filter: &ReportFilter,
 ) -> Result<FilterSummary, Box<dyn Error>> {
     let rows = read_rows(input)?;
+    // Reads in the sample: the clades of the top-level rows (root and
+    // unclassified).
+    let total_reads: u64 = rows
+        .iter()
+        .filter_map(|row| row.taxon.as_ref())
+        .filter(|taxon| taxon.parent.is_none())
+        .map(|taxon| taxon.clade_reads)
+        .sum();
     let mut keep = vec![true; rows.len()];
     let mut summary = FilterSummary::default();
     for (index, row) in rows.iter().enumerate() {
         if let Some(taxon) = &row.taxon {
             summary.taxa += 1;
-            keep[index] = filter.passes(taxon).ok_or_else(|| {
+            keep[index] = filter.passes(taxon, total_reads).ok_or_else(|| {
                 format!(
                     "'{input}' has no minimizer data (taxid {}): minimizer thresholds need a \
                      report from kraken2 --report-minimizer-data, or a KrakenUniq report",

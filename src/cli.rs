@@ -51,7 +51,7 @@ enum Commands {
     CombineKreports(CombineKreportsArgs),
     #[command(name = "filter-bracken")]
     FilterBracken(FilterBrackenArgs),
-    /// Drops report taxa with too little minimizer evidence (false positives)
+    /// Drops taxa with weak k-mer evidence or explained by negative controls
     #[command(name = "filter-kreport")]
     FilterKreport(FilterKreportArgs),
     #[command(name = "alpha-diversity")]
@@ -192,6 +192,13 @@ struct FilterKreportArgs {
     /// Comma-separated rank codes to filter (`S` also covers `S1`); default all
     #[arg(long, value_delimiter = ',')]
     ranks: Vec<String>,
+    /// Negative-control report (repeatable): drop taxa whose share of reads
+    /// is below --control-fold times their share in a control
+    #[arg(long = "control")]
+    controls: Vec<String>,
+    /// How many times their share in the controls taxa must reach
+    #[arg(long = "control-fold", default_value_t = 1.0, requires = "controls")]
+    control_fold: f64,
 }
 
 #[derive(Args)]
@@ -840,17 +847,32 @@ fn run_filter_kreport(args: FilterKreportArgs) -> Result<(), Box<dyn Error>> {
     if args.min_distinct.is_none()
         && args.min_reads.is_none()
         && args.min_distinct_per_read.is_none()
+        && args.controls.is_empty()
     {
         return Err(
-            "give at least one threshold: --min-distinct-minimizers, --min-reads or --min-distinct-per-read"
+            "give at least one threshold: --min-distinct-minimizers, --min-reads, --min-distinct-per-read or --control"
                 .into(),
         );
     }
+    if !(args.control_fold > 0.0 && args.control_fold.is_finite()) {
+        return Err("--control-fold must be a positive number".into());
+    }
+    check_single_stdio(
+        std::iter::once(args.input.as_str()).chain(args.controls.iter().map(String::as_str)),
+        "input",
+    )?;
+    let controls = if args.controls.is_empty() {
+        None
+    } else {
+        Some(report_filter::ControlProfile::from_reports(&args.controls)?)
+    };
     let filter = report_filter::ReportFilter {
         min_distinct: args.min_distinct,
         min_reads: args.min_reads,
         min_distinct_per_read: args.min_distinct_per_read,
         ranks: args.ranks,
+        controls,
+        control_fold: args.control_fold,
     };
     let summary = report_filter::filter_report(&args.input, &args.output, &filter)?;
     eprintln!(

@@ -1223,6 +1223,79 @@ fn filter_kreport_drops_taxa_without_minimizer_evidence() {
 }
 
 #[test]
+fn filter_kreport_removes_taxa_explained_by_negative_controls() {
+    let directory = tempdir().unwrap();
+    // 1000 reads; shares: Bacteria 0.9, E. coli 0.5, Staphylococcus 0.4,
+    // S. aureus 0.2, S. epidermidis 0.1.
+    let sample = write_file(
+        directory.path(),
+        "sample.kreport",
+        " 10.00\t100\t100\tU\t0\tunclassified\n\
+         90.00\t900\t0\tR\t1\troot\n\
+         90.00\t900\t0\tD\t2\t  Bacteria\n\
+         50.00\t500\t0\tG\t561\t    Escherichia\n\
+         50.00\t500\t500\tS\t562\t      Escherichia coli\n\
+         40.00\t400\t100\tG\t1279\t    Staphylococcus\n\
+         20.00\t200\t200\tS\t1280\t      Staphylococcus aureus\n\
+         10.00\t100\t100\tS\t1282\t      Staphylococcus epidermidis\n",
+    );
+    // A blank of 100 reads: Staphylococcus 0.5, S. epidermidis 0.3.
+    let blank = write_file(
+        directory.path(),
+        "blank.kreport",
+        " 50.00\t50\t50\tU\t0\tunclassified\n\
+         50.00\t50\t0\tR\t1\troot\n\
+         50.00\t50\t0\tD\t2\t  Bacteria\n\
+         50.00\t50\t20\tG\t1279\t    Staphylococcus\n\
+         30.00\t30\t30\tS\t1282\t      Staphylococcus epidermidis\n",
+    );
+    let control = blank.to_str().unwrap();
+    let rows = |flags: &[&str]| {
+        let output = filter_kreport(&sample, flags);
+        assert!(output.status.success(), "{output:?}");
+        direct_reads(&String::from_utf8(output.stdout).unwrap())
+    };
+    let taxids = |rows: &[(String, u64)]| rows.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+
+    // S. epidermidis (0.1 < 0.3) goes and its reads move to Staphylococcus,
+    // which stays for S. aureus although it is below its control share.
+    let filtered = rows(&["--control", control]);
+    assert_eq!(
+        taxids(&filtered),
+        ["0", "1", "2", "561", "562", "1279", "1280"]
+    );
+    assert_eq!(filtered[5], ("1279".to_string(), 200));
+    // A lower fold keeps it; a higher one at species level also drops
+    // nothing else (S. aureus and E. coli are absent from the blank).
+    assert_eq!(
+        rows(&["--control", control, "--control-fold", "0.3"]).len(),
+        8
+    );
+    assert_eq!(
+        taxids(&rows(&[
+            "--control",
+            control,
+            "--control-fold",
+            "10",
+            "--ranks",
+            "S"
+        ])),
+        ["0", "1", "2", "561", "562", "1279", "1280"]
+    );
+    // Controls combine with the other thresholds.
+    assert_eq!(
+        taxids(&rows(&["--control", control, "--min-reads", "300"])),
+        ["0", "1", "2", "561", "562"]
+    );
+    // --control-fold needs --control.
+    assert!(
+        !filter_kreport(&sample, &["--min-reads", "1", "--control-fold", "2"])
+            .status
+            .success()
+    );
+}
+
+#[test]
 fn filter_kreport_limits_ranks_and_checks_minimizers_per_read() {
     let report = kraken2_fixture("report_minimizers.kreport");
     // Phage lambda: 1140 distinct minimizers for 90 reads (12.7 per read).
