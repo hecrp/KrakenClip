@@ -411,9 +411,85 @@ impl<W: Write> Drop for ParallelGzWriter<W> {
     }
 }
 
+/// Call `visit` with every line of `reader`, without its `\n`, as a slice
+/// of the reader's own buffer. Only lines split across two buffer refills
+/// are copied (into a reused buffer), so scanning a file costs one pass of
+/// `memchr` instead of a copy of every byte. A last line without `\n` is
+/// visited too.
+pub fn for_each_line<R, E>(
+    reader: &mut R,
+    mut visit: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<(), E>
+where
+    R: BufRead + ?Sized,
+    E: From<io::Error>,
+{
+    let mut carry: Vec<u8> = Vec::new();
+    loop {
+        let buffer = reader.fill_buf()?;
+        let length = buffer.len();
+        if length == 0 {
+            if !carry.is_empty() {
+                visit(&carry)?;
+            }
+            return Ok(());
+        }
+        let mut start = 0;
+        if !carry.is_empty() {
+            match memchr::memchr(b'\n', buffer) {
+                Some(end) => {
+                    carry.extend_from_slice(&buffer[..end]);
+                    visit(&carry)?;
+                    carry.clear();
+                    start = end + 1;
+                }
+                None => {
+                    carry.extend_from_slice(buffer);
+                    reader.consume(length);
+                    continue;
+                }
+            }
+        }
+        while let Some(offset) = memchr::memchr(b'\n', &buffer[start..]) {
+            visit(&buffer[start..start + offset])?;
+            start += offset + 1;
+        }
+        carry.extend_from_slice(&buffer[start..]);
+        reader.consume(length);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn for_each_line_joins_lines_split_across_refills() {
+        let text = b"first\n\nsecond line\nthird without newline";
+        // A 4-byte buffer splits nearly every line across refills.
+        for capacity in [1, 4, 7, 64] {
+            let mut reader = BufReader::with_capacity(capacity, &text[..]);
+            let mut lines: Vec<Vec<u8>> = Vec::new();
+            for_each_line(&mut reader, |line| -> io::Result<()> {
+                lines.push(line.to_vec());
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(
+                lines,
+                [&b"first"[..], b"", b"second line", b"third without newline"],
+                "capacity {capacity}"
+            );
+        }
+        let mut empty = BufReader::new(&b""[..]);
+        let mut count = 0;
+        for_each_line(&mut empty, |_| -> io::Result<()> {
+            count += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(count, 0);
+    }
 
     fn gunzip(bytes: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();

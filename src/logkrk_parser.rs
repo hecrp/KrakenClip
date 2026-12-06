@@ -2,14 +2,11 @@ use crate::hash::{FastMap, FastSet};
 use memchr::memchr;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
-use std::io::BufRead;
 
-use crate::io_util::open_buf_reader;
+use crate::io_util::{for_each_line, open_buf_reader};
 use crate::read_ids::{ReadIdSet, MAX_ID_LEN};
 
-const BUFFER_SIZE: usize = 4 * 1024;
 const TAB_CHAR: u8 = b'\t';
-const LF_CHAR: u8 = b'\n';
 
 #[derive(Debug)]
 pub enum KrakenParseError {
@@ -91,61 +88,46 @@ pub fn aggregate_taxid_counts(
     kraken_output: &str,
     use_read_len: bool,
 ) -> KrakenResult<HashMap<u32, u64>> {
-    let mut counts = FastMap::default();
+    let mut counts: FastMap<u32, u64> = FastMap::default();
     let mut reader = open_buf_reader(kraken_output)?;
-    let mut buffer = Vec::with_capacity(BUFFER_SIZE);
-    let mut tab_positions = Vec::with_capacity(5);
-
-    loop {
-        buffer.clear();
-        tab_positions.clear();
-        let bytes_read = reader.read_until(LF_CHAR, &mut buffer)?;
-        if bytes_read == 0 {
-            break;
-        }
-        if buffer.last() == Some(&LF_CHAR) {
-            buffer.pop();
-        }
-
-        let mut pos = 0;
-        while let Some(offset) = memchr(TAB_CHAR, &buffer[pos..]) {
-            tab_positions.push(pos + offset);
-            pos += offset + 1;
-            if tab_positions.len() >= 4 {
-                break;
-            }
-        }
-        if tab_positions.len() < 2 {
-            continue;
-        }
-
-        let taxid_start = tab_positions[1] + 1;
-        let taxid_end = if tab_positions.len() > 2 {
-            tab_positions[2]
-        } else {
-            buffer.len()
+    for_each_line(&mut reader, |line| -> KrakenResult<()> {
+        let Some([_, _, Some(taxid), length]) = leading_fields::<4>(line) else {
+            return Ok(());
         };
-        let Some(taxid) = parse_log_taxid(&buffer[taxid_start..taxid_end]) else {
-            continue;
+        let Some(taxid) = parse_log_taxid(taxid) else {
+            return Ok(());
         };
-
-        let increment = if use_read_len && tab_positions.len() >= 3 {
-            let len_start = tab_positions[2] + 1;
-            let len_end = if tab_positions.len() > 3 {
-                tab_positions[3]
-            } else {
-                buffer.len()
-            };
-            parse_read_length(&buffer[len_start..len_end])
-        } else {
-            1
+        let increment = match length {
+            Some(length) if use_read_len => parse_read_length(length),
+            _ => 1,
         };
-
         let count = counts.entry(taxid).or_insert(0_u64);
         *count = count.saturating_add(increment);
-    }
-
+        Ok(())
+    })?;
     Ok(counts.into_iter().collect())
+}
+
+/// The first `N` tab-separated fields of a log line; the last one ends at
+/// the next tab or the end of the line. Fields after the third are `None`
+/// when the line has fewer; `None` overall when it has fewer than three.
+fn leading_fields<const N: usize>(line: &[u8]) -> Option<[Option<&[u8]>; N]> {
+    let mut fields = [None; N];
+    let mut start = 0;
+    for (index, field) in fields.iter_mut().enumerate() {
+        if start > line.len() {
+            break;
+        }
+        let rest = &line[start..];
+        let end = memchr(TAB_CHAR, rest).unwrap_or(rest.len());
+        *field = Some(&rest[..end]);
+        start += end + 1;
+        if index + 1 == N {
+            break;
+        }
+    }
+    fields[2]?;
+    Some(fields)
 }
 
 /// Read length field: `len`, or `len1|len2` for pairs.
@@ -181,64 +163,26 @@ fn parse_kraken_log(
     let mut matched: FastMap<u32, u64> = FastMap::default();
     let mut save_readids = ReadIdSet::with_capacity(1024, 32);
     let mut reader = open_buf_reader(kraken_output)?;
-    let mut buffer = Vec::with_capacity(BUFFER_SIZE);
-    let mut tab_positions = Vec::with_capacity(4);
-
-    loop {
-        buffer.clear();
-        tab_positions.clear();
-
-        let bytes_read = reader.read_until(LF_CHAR, &mut buffer)?;
-        if bytes_read == 0 {
-            break;
-        }
-
-        if buffer.last() == Some(&LF_CHAR) {
-            buffer.pop();
-        }
-
-        let mut pos = 0;
-        while let Some(offset) = memchr(TAB_CHAR, &buffer[pos..]) {
-            let absolute_pos = pos + offset;
-            tab_positions.push(absolute_pos);
-            pos = absolute_pos + 1;
-            if tab_positions.len() >= 3 {
-                break;
-            }
-        }
-
-        if tab_positions.len() < 2 {
-            continue;
-        }
-
-        let taxid_start = tab_positions[1] + 1;
-        let taxid_end = if tab_positions.len() > 2 {
-            tab_positions[2]
-        } else {
-            buffer.len()
+    for_each_line(&mut reader, |line| -> KrakenResult<()> {
+        let Some([_, Some(readid), Some(taxid)]) = leading_fields::<3>(line) else {
+            return Ok(());
         };
-
-        let Some(taxid) = parse_log_taxid(&buffer[taxid_start..taxid_end]) else {
-            continue;
+        let Some(taxid) = parse_log_taxid(taxid) else {
+            return Ok(());
         };
-
         if !save_taxids.contains(&taxid) {
-            continue;
+            return Ok(());
         }
-
-        let readid_start = tab_positions[0] + 1;
-        let readid_end = tab_positions[1];
-        let readid = &buffer[readid_start..readid_end];
         if readid.len() > MAX_ID_LEN {
             return Err(KrakenParseError::MalformedLine(format!(
                 "read ID longer than {MAX_ID_LEN} bytes"
             )));
         }
-
         if save_readids.insert(readid) {
             *matched.entry(taxid).or_insert(0) += 1;
         }
-    }
+        Ok(())
+    })?;
 
     if let Some(counts) = taxid_counts {
         for (taxid, count) in matched {
@@ -269,6 +213,25 @@ mod tests {
         assert_eq!(parse_log_taxid(b""), None);
         assert_eq!(parse_log_taxid(b"+5"), None);
         assert_eq!(parse_log_taxid(b"4294967296"), None);
+    }
+
+    #[test]
+    fn splits_leading_log_fields() {
+        let line = b"C\tr1\t562\t150|148\t562:3 0:2";
+        assert_eq!(
+            leading_fields::<4>(line),
+            Some([Some(&b"C"[..]), Some(b"r1"), Some(b"562"), Some(b"150|148")])
+        );
+        assert_eq!(
+            leading_fields::<4>(b"C\tr1\t562"),
+            Some([Some(&b"C"[..]), Some(b"r1"), Some(b"562"), None])
+        );
+        assert_eq!(
+            leading_fields::<4>(b"C\tr1\t562\t"),
+            Some([Some(&b"C"[..]), Some(b"r1"), Some(b"562"), Some(b"")])
+        );
+        assert_eq!(leading_fields::<4>(b"C\tr1"), None);
+        assert_eq!(leading_fields::<3>(b""), None);
     }
 
     #[test]
