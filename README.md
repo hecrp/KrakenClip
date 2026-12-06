@@ -133,7 +133,7 @@ krakenclip analyze sample.kreport --tax-id 562 --json sample.json
 Supports gzip inputs/outputs, paired-end (`--sequence2/--output2`), hierarchy (`--include-children/--include-parents` with `--report`), exclusion, statistics, and `--max`.
 
 - Read IDs are matched the way Kraken2 writes them: the header up to the first whitespace, also trying it without a trailing `/1` or `/2`.
-- Gzip output (`.gz` paths) is written as independent gzip members of 1 MiB of input each, compressed in parallel (the layout used by bgzip and `pigz --independent`). `gzip -d`, zlib, htslib and Python's `gzip` all read it as one stream.
+- Gzip output (`.gz` paths, for every command) is [BGZF](https://samtools.github.io/hts-specs/SAMv1.pdf), compressed in parallel: blocks of at most 64 KiB that record their size, and BGZF's EOF block at the end. `gzip -d`, zlib and Python's `gzip` read it as one stream, and htslib tools can index it, e.g. `samtools faidx reads.fa.gz` for random access to extracted reads.
 - Logs written with `kraken2 --use-names` (`Name (taxid N)`) are accepted.
 - `--max N` writes the first N selected records in input order (also with `--exclude`) and stops reading there.
 - Paired files are read in lockstep; mismatched mate IDs abort with an error.

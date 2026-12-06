@@ -7,11 +7,13 @@
 //! Gzip work runs off the calling thread:
 //! - reading: a background thread decompresses into chunks, so inflating
 //!   overlaps with parsing;
-//! - writing: output is cut into fixed-size blocks, each compressed as an
-//!   independent gzip member on the rayon pool, and the members are written
-//!   in order. Concatenated members are a valid gzip stream (RFC 1952), read
-//!   by `gzip -d`, zlib, htslib, Python's `gzip` and every multi-member
-//!   decoder; this is the layout bgzip and `pigz --independent` use.
+//! - writing: output is cut into 1 MiB jobs compressed in parallel on the
+//!   rayon pool and written in order. Each job is written as BGZF blocks
+//!   (the blocked gzip of htslib/SAMtools): gzip members of at most 64 KiB
+//!   that record their compressed size, followed at the end by BGZF's empty
+//!   EOF block. The result is a valid multi-member gzip stream (RFC 1952)
+//!   read by `gzip -d`, zlib and Python's `gzip`, and also a BGZF file that
+//!   `samtools faidx`, `bgzip -r` and `tabix` can index.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -20,16 +22,31 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 
 use flate2::read::MultiGzDecoder;
-use flate2::write::GzEncoder;
-use flate2::Compression;
+use flate2::write::DeflateEncoder;
+use flate2::{Compression, Crc};
 
 const BUFFER_SIZE: usize = 1024 * 1024;
 /// Decompressed chunk handed from the reader thread to the parser.
 const READ_CHUNK: usize = 1024 * 1024;
 /// Chunks the reader thread may run ahead of the parser.
 const READ_AHEAD: usize = 4;
-/// Uncompressed bytes per gzip member when writing.
+/// Uncompressed bytes per parallel compression job when writing.
 const WRITE_BLOCK: usize = 1024 * 1024;
+/// Uncompressed bytes per BGZF block, as htslib writes them; even stored
+/// uncompressed, a block then fits BGZF's 64 KiB limit.
+const BGZF_BLOCK_DATA: usize = 0xff00;
+/// Largest BGZF block, header and trailer included.
+const BGZF_MAX_BLOCK: usize = 0x10000;
+/// BGZF header: gzip with FEXTRA, MTIME 0, OS unknown, and the `BC`
+/// subfield whose last two bytes (the block size minus one) are filled in.
+const BGZF_HEADER: [u8; 18] = [
+    0x1f, 0x8b, 8, 4, 0, 0, 0, 0, 0, 0xff, 6, 0, b'B', b'C', 2, 0, 0, 0,
+];
+/// The empty block that ends a BGZF file (SAM/BAM specification, 4.1.2).
+const BGZF_EOF: [u8; 28] = [
+    0x1f, 0x8b, 8, 4, 0, 0, 0, 0, 0, 0xff, 6, 0, b'B', b'C', 2, 0, 0x1b, 0, 3, 0, 0, 0, 0, 0, 0, 0,
+    0, 0,
+];
 /// Upper bound on blocks queued or being compressed at once.
 const MAX_BLOCKS_IN_FLIGHT: usize = 64;
 const OUTPUT_LEVEL: Compression = Compression::fast();
@@ -228,8 +245,8 @@ impl BufRead for ThreadedReader {
 
 type CompressedBlock = io::Result<(Vec<u8>, Vec<u8>)>;
 
-/// Gzip writer that compresses fixed-size blocks in parallel and writes
-/// them, in order, as consecutive gzip members.
+/// BGZF writer that compresses fixed-size jobs in parallel and writes
+/// them, in order, as consecutive BGZF blocks (see the module docs).
 ///
 /// The output depends only on the data and the block size, not on the
 /// number of threads.
@@ -243,8 +260,6 @@ pub struct ParallelGzWriter<W: Write> {
     max_pending: usize,
     /// Uncompressed buffers returned by finished jobs, for reuse.
     spare: Vec<Vec<u8>>,
-    /// Whether any gzip member has been written yet.
-    wrote_member: bool,
 }
 
 impl<W: Write> ParallelGzWriter<W> {
@@ -257,7 +272,6 @@ impl<W: Write> ParallelGzWriter<W> {
             pending: VecDeque::new(),
             max_pending,
             spare: Vec::new(),
-            wrote_member: false,
         }
     }
 
@@ -274,21 +288,15 @@ impl<W: Write> ParallelGzWriter<W> {
         self.inner.as_mut().expect("writer present until finish")
     }
 
-    /// Write everything; an empty stream still gets one (empty) member, as
-    /// an empty file is not valid gzip.
+    /// Write everything and the BGZF EOF block, which also makes an empty
+    /// stream valid gzip.
     fn close(&mut self) -> io::Result<()> {
         self.finish_blocks()?;
-        if !self.wrote_member {
-            let (compressed, _) = compress_member(Vec::new(), self.level)?;
-            self.write_member(&compressed)?;
-        }
-        Ok(())
+        self.sink().write_all(&BGZF_EOF)
     }
 
     fn write_member(&mut self, compressed: &[u8]) -> io::Result<()> {
-        self.sink().write_all(compressed)?;
-        self.wrote_member = true;
-        Ok(())
+        self.sink().write_all(compressed)
     }
 
     fn finish_blocks(&mut self) -> io::Result<()> {
@@ -376,11 +384,38 @@ fn worker_lost() -> io::Error {
     io::Error::other("gzip compression worker stopped unexpectedly")
 }
 
+/// Compress one job as consecutive BGZF blocks.
 fn compress_member(data: Vec<u8>, level: Compression) -> CompressedBlock {
-    let mut encoder = GzEncoder::new(Vec::with_capacity(data.len() / 3 + 64), level);
-    encoder.write_all(&data)?;
-    let compressed = encoder.finish()?;
+    let blocks = data.len().div_ceil(BGZF_BLOCK_DATA);
+    let mut compressed = Vec::with_capacity(data.len() / 3 + 26 * blocks);
+    for chunk in data.chunks(BGZF_BLOCK_DATA) {
+        write_bgzf_block(&mut compressed, chunk, level)?;
+    }
     Ok((compressed, data))
+}
+
+/// Append `chunk` as one BGZF block: header, raw deflate, CRC32, size.
+fn write_bgzf_block(out: &mut Vec<u8>, chunk: &[u8], level: Compression) -> io::Result<()> {
+    let start = out.len();
+    out.extend_from_slice(&BGZF_HEADER);
+    let mut encoder = DeflateEncoder::new(&mut *out, level);
+    encoder.write_all(chunk)?;
+    encoder.finish()?;
+    let mut crc = Crc::new();
+    crc.update(chunk);
+    out.extend_from_slice(&crc.sum().to_le_bytes());
+    out.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+    let size = out.len() - start;
+    if size > BGZF_MAX_BLOCK {
+        // Not reachable with BGZF_BLOCK_DATA input (stored deflate adds a
+        // few bytes), but a BGZF block must never exceed 64 KiB.
+        out.truncate(start);
+        let (first, second) = chunk.split_at(chunk.len() / 2);
+        write_bgzf_block(out, first, level)?;
+        return write_bgzf_block(out, second, level);
+    }
+    out[start + 16..start + 18].copy_from_slice(&((size - 1) as u16).to_le_bytes());
+    Ok(())
 }
 
 impl<W: Write> Write for ParallelGzWriter<W> {
@@ -511,6 +546,47 @@ mod tests {
             }
             let compressed = writer.finish().unwrap();
             assert_eq!(gunzip(&compressed), data, "length {len}");
+        }
+    }
+
+    /// Split a BGZF stream into its blocks, checking each block's header,
+    /// recorded size and limits; returns the uncompressed size of each.
+    fn bgzf_blocks(mut stream: &[u8]) -> Vec<usize> {
+        let mut sizes = Vec::new();
+        while !stream.is_empty() {
+            assert_eq!(&stream[..16], &BGZF_HEADER[..16], "BGZF header");
+            let size = usize::from(u16::from_le_bytes([stream[16], stream[17]])) + 1;
+            assert!(size <= BGZF_MAX_BLOCK && size <= stream.len());
+            let block = &stream[..size];
+            let data = u32::from_le_bytes(block[size - 4..].try_into().unwrap()) as usize;
+            assert!(data <= BGZF_BLOCK_DATA);
+            sizes.push(data);
+            stream = &stream[size..];
+        }
+        sizes
+    }
+
+    #[test]
+    fn parallel_gzip_writes_bgzf_blocks() {
+        // Compressible text, and bytes that deflate cannot shrink.
+        let mut state = 1_u64;
+        let noise: Vec<u8> = (0..WRITE_BLOCK + 70_000)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                (state >> 56) as u8
+            })
+            .collect();
+        for data in [sample(0), sample(3 * WRITE_BLOCK + 17), noise] {
+            let mut writer = ParallelGzWriter::new(Vec::new(), OUTPUT_LEVEL);
+            writer.write_all(&data).unwrap();
+            let compressed = writer.finish().unwrap();
+            assert!(compressed.ends_with(&BGZF_EOF));
+            let sizes = bgzf_blocks(&compressed);
+            assert_eq!(sizes.last(), Some(&0), "ends with the EOF block");
+            assert_eq!(sizes.iter().sum::<usize>(), data.len());
+            assert_eq!(gunzip(&compressed), data);
         }
     }
 
