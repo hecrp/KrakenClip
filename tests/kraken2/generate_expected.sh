@@ -40,5 +40,11 @@ for c in 0 0.3; do
     # Default --minimum-hit-groups, and the --use-names taxon column.
     classify "names_c$c" --confidence "$c" --use-names --paired reads_1.fq reads_2.fq
 done
+# Reports for all reads. Kraken2 2.1.3 builds rank codes with undefined
+# behaviour; some builds (Ubuntu 24.04) write `1` for `R1` and an empty code
+# for superkingdoms, which the report reader repairs.
+kraken2 --db db --report "$OUT/report.kreport" --output /dev/null reads.fq 2> /dev/null
+kraken2 --db db --report-minimizer-data --report "$OUT/report_minimizers.kreport" \
+    --output /dev/null reads.fq 2> /dev/null
 cp db/seqid2taxid.map "$OUT/seqid2taxid.map"
 kraken2 --version | head -n 1 > "$OUT/KRAKEN2_VERSION"

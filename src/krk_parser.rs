@@ -4,7 +4,7 @@ use std::io::BufRead;
 use std::time::Instant;
 
 use crate::io_util::{open_buf_reader, open_buf_writer};
-use crate::ranks::{DomainRankFixer, RankNameCoder};
+use crate::ranks::RankNormalizer;
 
 const TAB_CHAR: u8 = b'\t';
 const SPACE_CHAR: u8 = b' ';
@@ -303,15 +303,15 @@ pub fn build_hierarchy_optimized(entries: Vec<TaxonEntry>) -> Vec<TaxonEntry> {
 }
 
 /// Call `visit` with each parsed report line. Kraken2 (6 or 8 columns) and
-/// KrakenUniq reports are accepted, plain or gzip-compressed; KrakenUniq rank
-/// names are converted to Kraken codes. Domains that Kraken2 <= 2.1.6 coded as unranked
+/// KrakenUniq reports are accepted, plain or gzip-compressed. Rank codes are
+/// normalized with [`RankNormalizer`] (KrakenUniq rank names, codes that lost
+/// their letter in Kraken2 2.1.3, 2025-taxonomy domains). Domains that Kraken2 <= 2.1.6 coded as unranked
 /// (`R2`, see [`crate::ranks`]) are recoded to `D` unless recoding is off.
 fn for_each_report_line<F>(file_path: &str, mut visit: F) -> std::io::Result<()>
 where
     F: FnMut(TaxonEntry),
 {
-    let mut fixer = crate::ranks::domain_recoding().then(DomainRankFixer::new);
-    let mut rank_names = RankNameCoder::new();
+    let mut ranks = RankNormalizer::new();
     let mut reader = open_buf_reader(file_path)?;
     let mut line = Vec::with_capacity(1024);
     let mut line_number = 0;
@@ -328,10 +328,7 @@ where
             continue;
         }
         if let Some(mut entry) = parse_line(&line, Some(line_number)) {
-            rank_names.code(entry.depth, entry.taxid, &mut entry.rank);
-            if let Some(fixer) = fixer.as_mut() {
-                fixer.fix(entry.depth, entry.taxid, &entry.name, &mut entry.rank);
-            }
+            ranks.normalize(entry.depth, entry.taxid, &entry.name, &mut entry.rank);
             visit(entry);
         }
     }

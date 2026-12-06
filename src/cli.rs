@@ -15,6 +15,7 @@ use crate::krk_parser;
 use crate::ktaxonomy_builder;
 use crate::lineage::{self, LineageOptions};
 use crate::logkrk_parser;
+use crate::report_filter;
 use crate::sequence_processor;
 use crate::taxon_query::{find_taxon_info, write_taxon_info};
 use clap::{Args, Parser, Subcommand};
@@ -49,6 +50,9 @@ enum Commands {
     CombineKreports(CombineKreportsArgs),
     #[command(name = "filter-bracken")]
     FilterBracken(FilterBrackenArgs),
+    /// Drops report taxa with too little minimizer evidence (false positives)
+    #[command(name = "filter-kreport")]
+    FilterKreport(FilterKreportArgs),
     #[command(name = "alpha-diversity")]
     AlphaDiversity(AlphaDiversityArgs),
     #[command(name = "beta-diversity")]
@@ -169,6 +173,26 @@ struct FilterBrackenArgs {
 }
 
 #[derive(Args)]
+struct FilterKreportArgs {
+    /// Kraken2 report with --report-minimizer-data columns, or KrakenUniq report
+    input: String,
+    #[arg(short, long)]
+    output: String,
+    /// Minimum distinct minimizers in the clade (KrakenUniq: unique k-mers)
+    #[arg(long = "min-distinct-minimizers")]
+    min_distinct: Option<u64>,
+    /// Minimum reads in the clade
+    #[arg(long = "min-reads")]
+    min_reads: Option<u64>,
+    /// Minimum distinct minimizers per clade read
+    #[arg(long = "min-distinct-per-read")]
+    min_distinct_per_read: Option<f64>,
+    /// Comma-separated rank codes to filter (`S` also covers `S1`); default all
+    #[arg(long, value_delimiter = ',')]
+    ranks: Vec<String>,
+}
+
+#[derive(Args)]
 struct AlphaDiversityArgs {
     #[arg(short, long, visible_alias = "filename", short_alias = 'f')]
     input: String,
@@ -273,6 +297,7 @@ pub fn run_cli() {
         Commands::AbundanceMatrix(args) => run_abundance_matrix(args),
         Commands::CombineKreports(args) => run_combine_kreports(args),
         Commands::FilterBracken(args) => run_filter_bracken(args),
+        Commands::FilterKreport(args) => run_filter_kreport(args),
         Commands::AlphaDiversity(args) => run_alpha_diversity(args),
         Commands::BetaDiversity(args) => run_beta_diversity(args),
         Commands::MakeKreport(args) => run_make_kreport(args),
@@ -763,6 +788,30 @@ fn run_filter_bracken(args: FilterBrackenArgs) -> Result<(), Box<dyn Error>> {
         "Wrote {} Bracken records to {}",
         filtered.len(),
         args.output
+    );
+    Ok(())
+}
+
+fn run_filter_kreport(args: FilterKreportArgs) -> Result<(), Box<dyn Error>> {
+    if args.min_distinct.is_none()
+        && args.min_reads.is_none()
+        && args.min_distinct_per_read.is_none()
+    {
+        return Err(
+            "give at least one threshold: --min-distinct-minimizers, --min-reads or --min-distinct-per-read"
+                .into(),
+        );
+    }
+    let filter = report_filter::ReportFilter {
+        min_distinct: args.min_distinct,
+        min_reads: args.min_reads,
+        min_distinct_per_read: args.min_distinct_per_read,
+        ranks: args.ranks,
+    };
+    let summary = report_filter::filter_report(&args.input, &args.output, &filter)?;
+    eprintln!(
+        "Removed {} of {} taxa ({} direct reads moved to their ancestors); written to {}",
+        summary.removed, summary.taxa, summary.moved_reads, args.output
     );
     Ok(())
 }

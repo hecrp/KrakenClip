@@ -1161,3 +1161,119 @@ fn reclassify_rejects_out_of_range_confidence() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("between 0 and 1"));
 }
+
+fn filter_kreport(report: &Path, flags: &[&str]) -> Output {
+    let mut arguments = vec!["filter-kreport", report.to_str().unwrap(), "-o", "-"];
+    arguments.extend_from_slice(flags);
+    run(&arguments)
+}
+
+/// (taxid, direct reads) of each row of a Kraken2 report.
+fn direct_reads(report: &str) -> Vec<(String, u64)> {
+    report
+        .lines()
+        .map(|line| {
+            let fields: Vec<&str> = line.split('\t').collect();
+            (
+                fields[fields.len() - 2].to_string(),
+                fields[2].parse().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn filter_kreport_drops_taxa_without_minimizer_evidence() {
+    let report = kraken2_fixture("report_minimizers.kreport");
+    let original = fs::read_to_string(&report).unwrap();
+
+    // E. coli K-12 (taxid 83333) has 690 distinct minimizers.
+    let output = filter_kreport(&report, &["--min-distinct-minimizers", "700"]);
+    assert!(output.status.success(), "{output:?}");
+    let filtered = String::from_utf8(output.stdout).unwrap();
+    let before = direct_reads(&original);
+    let after = direct_reads(&filtered);
+    assert_eq!(after.len(), before.len() - 1);
+    assert!(!after.iter().any(|(taxid, _)| taxid == "83333"));
+    // Its 43 direct reads move to E. coli; the total is unchanged.
+    let direct =
+        |rows: &[(String, u64)], taxid: &str| rows.iter().find(|(id, _)| id == taxid).unwrap().1;
+    assert_eq!(direct(&after, "562"), direct(&before, "562") + 43);
+    let total = |rows: &[(String, u64)]| rows.iter().map(|(_, reads)| reads).sum::<u64>();
+    assert_eq!(total(&after), total(&before));
+    // Every other line is copied byte for byte.
+    let changed: Vec<&str> = filtered
+        .lines()
+        .filter(|line| !original.lines().any(|kept| kept == *line))
+        .collect();
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    assert!(changed[0].ends_with("\t562\t                Escherichia coli"));
+}
+
+#[test]
+fn filter_kreport_limits_ranks_and_checks_minimizers_per_read() {
+    let report = kraken2_fixture("report_minimizers.kreport");
+    // Phage lambda: 1140 distinct minimizers for 90 reads (12.7 per read).
+    let output = filter_kreport(&report, &["--min-distinct-per-read", "13", "--ranks", "S"]);
+    assert!(output.status.success(), "{output:?}");
+    let filtered = String::from_utf8(output.stdout).unwrap();
+    assert!(!filtered.contains("\t10710\t"), "{filtered}");
+    assert!(
+        filtered.contains("\t90\t90\t2096\t1140\tG\t186765\t"),
+        "{filtered}"
+    );
+
+    // Without minimizer columns there is nothing to filter on.
+    let output = filter_kreport(
+        &kraken2_fixture("report.kreport"),
+        &["--min-distinct-minimizers", "5"],
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no minimizer data"));
+}
+
+#[test]
+fn repairs_rank_codes_of_kraken2_2_1_3_reports() {
+    // Kraken2 2.1.3 (Ubuntu 24.04 package) writes `1` for `R1` and an empty
+    // code for superkingdoms.
+    let report = kraken2_fixture("report.kreport");
+    let raw = fs::read_to_string(&report).unwrap();
+    assert!(
+        raw.contains("\t0\t\t2\t    Bacteria"),
+        "fixture lost its broken codes"
+    );
+    let output = run(&[
+        "abundance-matrix",
+        report.to_str().unwrap(),
+        "--level",
+        "D",
+        "-o",
+        "-",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let domains = String::from_utf8(output.stdout).unwrap();
+    for name in ["Bacteria", "Archaea", "Eukaryota", "Viruses"] {
+        assert!(domains.contains(&format!("\n{name}\t")), "{domains}");
+    }
+    let output = run(&["analyze", report.to_str().unwrap(), "--tax-id", "131567"]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Rank Code: R1"));
+}
+
+#[test]
+fn filter_kreport_uses_unique_kmers_of_krakenuniq_reports() {
+    // The fixture's kmers column is 31 per clade read: E. coli K-12 (10
+    // reads) has 310 unique k-mers, E. coli (40 reads) 1240.
+    let report = fixture("krakentools").join("sample1.krakenuniq");
+    let output = filter_kreport(
+        &report,
+        &["--min-distinct-minimizers", "500", "--ranks", "S"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let filtered = String::from_utf8(output.stdout).unwrap();
+    assert!(filtered.starts_with("# KrakenUniq"), "headers are kept");
+    assert!(!filtered.contains("Escherichia coli K-12"), "{filtered}");
+    assert!(
+        filtered.contains("\t40\t40\t1240\t1.02\t0.0012\t562\tspecies\t"),
+        "{filtered}"
+    );
+}

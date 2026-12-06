@@ -81,21 +81,39 @@ pub fn derived_code(parent: &str) -> String {
     format!("{letters}{}", depth + 1)
 }
 
-/// Converts the rank names of KrakenUniq reports (`species`, `no rank`, ...)
-/// to Kraken rank codes, in report (pre-)order: named ranks map with
-/// [`code_for_rank_name`] plus `kingdom` as `K` (as KrakenTools reads
-/// KrakenUniq reports), taxid 0 is `U`, taxid 1 is `R`, and other taxa
-/// derive their code from their parent like Kraken2 does (`R1`, `G1`, ...).
-/// Rows that already carry a Kraken code are left unchanged.
+/// Normalizes the rank column of report rows streamed in report (pre-)order,
+/// so every reader sees Kraken rank codes:
+///
+/// - KrakenUniq rank names (`species`, `no rank`, ...) become codes: named
+///   ranks map with [`code_for_rank_name`] plus `kingdom` as `K` (as
+///   KrakenTools reads KrakenUniq reports), taxid 0 is `U`, taxid 1 is `R`,
+///   and other taxa derive their code from their parent (`R1`, `G1`, ...).
+/// - Codes that lost their letter are repaired. Kraken2 2.1.3 builds the code
+///   with `string rank_str(&rank_code, 0, 1)`, which reads a single `char` as
+///   a C string (undefined behaviour, fixed in 2.1.5); some builds, such as
+///   the Ubuntu 24.04 package, write `1` for `R1` and an empty code for
+///   superkingdoms. A digits-only code takes its parent's letter; an empty
+///   code on Bacteria/Archaea/Eukaryota/Viruses is `D`.
+/// - With domain recoding on, 2025-taxonomy domains coded `R<n>` become `D`
+///   (see [`DomainRankFixer`]).
 #[derive(Debug, Default)]
-pub struct RankNameCoder {
-    /// (report depth, code) of the current row's ancestors.
+pub struct RankNormalizer {
+    /// (report depth, code before domain recoding) of the row's ancestors.
     ancestors: Vec<(usize, String)>,
+    domains: Option<DomainRankFixer>,
 }
 
-impl RankNameCoder {
+/// Names of the top-level taxa that Kraken2 ranks as superkingdoms.
+const SUPERKINGDOM_NAMES: [&str; 4] = ["Bacteria", "Archaea", "Eukaryota", "Viruses"];
+const SUPERKINGDOM_TAXIDS: [u32; 4] = [2, 2157, 2759, 10239];
+
+impl RankNormalizer {
+    /// A normalizer that recodes domains when [`domain_recoding`] is on.
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            ancestors: Vec::new(),
+            domains: domain_recoding().then(DomainRankFixer::new),
+        }
     }
 
     /// Whether `rank` is a rank name rather than a Kraken code.
@@ -103,10 +121,7 @@ impl RankNameCoder {
         rank.starts_with(|c: char| c.is_ascii_lowercase())
     }
 
-    pub fn code(&mut self, depth: usize, taxid: u32, rank: &mut String) {
-        if !Self::is_rank_name(rank) {
-            return;
-        }
+    pub fn normalize(&mut self, depth: usize, taxid: u32, name: &str, rank: &mut String) {
         while self
             .ancestors
             .last()
@@ -114,20 +129,31 @@ impl RankNameCoder {
         {
             self.ancestors.pop();
         }
-        let code = match taxid {
-            0 => "U".to_string(),
-            1 => "R".to_string(),
-            _ if rank == "kingdom" => "K".to_string(),
-            _ => match code_for_rank_name(rank, domain_recoding()) {
-                Some(code) => code.to_string(),
-                None => self
-                    .ancestors
-                    .last()
-                    .map_or_else(|| "-".to_string(), |(_, parent)| derived_code(parent)),
-            },
-        };
-        self.ancestors.push((depth, code.clone()));
-        *rank = code;
+        let parent = self.ancestors.last().map(|(_, code)| code.as_str());
+        if Self::is_rank_name(rank) {
+            *rank = match taxid {
+                0 => "U".to_string(),
+                1 => "R".to_string(),
+                _ if rank == "kingdom" => "K".to_string(),
+                _ => match code_for_rank_name(rank, domain_recoding()) {
+                    Some(code) => code.to_string(),
+                    None => parent.map_or_else(|| "-".to_string(), derived_code),
+                },
+            };
+        } else if rank.is_empty() {
+            if SUPERKINGDOM_TAXIDS.contains(&taxid) || SUPERKINGDOM_NAMES.contains(&name) {
+                *rank = "D".to_string();
+            }
+        } else if rank.bytes().all(|byte| byte.is_ascii_digit()) {
+            if let Some(parent) = parent {
+                let letters = parent.trim_end_matches(|c: char| c.is_ascii_digit());
+                *rank = format!("{letters}{rank}");
+            }
+        }
+        self.ancestors.push((depth, rank.clone()));
+        if let Some(domains) = self.domains.as_mut() {
+            domains.fix(depth, taxid, name, rank);
+        }
     }
 }
 
@@ -235,18 +261,48 @@ mod tests {
             (4, 6072, "no rank"),
             (1, 10239, "superkingdom"),
         ];
-        let mut coder = RankNameCoder::new();
+        let mut normalizer = RankNormalizer::new();
         let codes: Vec<String> = rows
             .iter()
             .map(|(depth, taxid, rank)| {
                 let mut rank = rank.to_string();
-                coder.code(*depth, *taxid, &mut rank);
+                normalizer.normalize(*depth, *taxid, "", &mut rank);
                 rank
             })
             .collect();
         assert_eq!(
             codes,
             ["U", "R", "R1", "D", "D1", "P", "S", "S1", "D", "K", "K1", "D"]
+        );
+    }
+
+    #[test]
+    fn repairs_codes_that_lost_their_letter() {
+        // Kraken2 2.1.3 as packaged in Ubuntu 24.04, pre-2025 taxonomy.
+        let rows = [
+            (0, 0, "unclassified", "U"),
+            (0, 1, "root", "R"),
+            (1, 131567, "cellular organisms", "1"),
+            (2, 2, "Bacteria", ""),
+            (3, 1783272, "Terrabacteria group", "D1"),
+            (4, 1239, "Bacillota", "P"),
+            (5, 2290931, "Stenosarchaea group", "P1"),
+            (6, 99, "unranked below P1", "2"),
+            (1, 10239, "Viruses", ""),
+            (2, 2731341, "Duplodnaviria", "1"),
+        ];
+        let mut normalizer = RankNormalizer::new();
+        let codes: Vec<String> = rows
+            .iter()
+            .map(|(depth, taxid, name, rank)| {
+                let mut rank = rank.to_string();
+                normalizer.normalize(*depth, *taxid, name, &mut rank);
+                rank
+            })
+            .collect();
+        assert_eq!(
+            codes,
+            ["U", "R", "R1", "D", "D1", "P", "P1", "P2", "D", "D1"]
         );
     }
 

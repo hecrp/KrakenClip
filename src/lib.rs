@@ -15,6 +15,7 @@ pub mod lineage;
 pub mod logkrk_parser;
 pub mod ranks;
 pub mod read_ids;
+pub mod report_filter;
 pub mod sequence_processor;
 pub mod tabular;
 pub mod taxon_query;

@@ -23,8 +23,9 @@ KrakenClip implements functionality inspired by [KrakenTools](https://github.com
 - **Parallel report combination** (`combine-kreports`) with per-sample columns or aggregated output
 - **Bracken filtering** and **alpha/beta diversity** (Shannon, Berger–Parker, Simpson, Fisher, Bray–Curtis)
 - **`make-kreport`** from classification logs + condensed taxonomy, and **`make-ktaxonomy`** to build that taxonomy
+- **`filter-kreport`**: drop false-positive taxa by distinct minimizers (Kraken2 `--report-minimizer-data`) or unique k-mers (KrakenUniq)
 - **`reclassify`**: re-call Kraken2 output at any `--confidence` offline, identical to re-running Kraken2
-- **NCBI 2025 taxonomy repair**: domains that Kraken2 ≤ 2.1.6 reports as `R2` are read as `D`
+- **Rank-code repair**: domains that Kraken2 ≤ 2.1.6 reports as `R2` with NCBI's 2025 taxonomy are read as `D`, and the letterless codes of Kraken2 2.1.3 builds are fixed
 - **Criterion benches** and synthetic generators for reports, Bracken tables, and logs
 - **Docker multi-arch image** for x86_64 and ARM64
 
@@ -95,6 +96,7 @@ Commands:
   abundance-matrix    Generates taxonomic abundance matrices / MPA / Krona
   combine-kreports    Combines multiple Kraken2 reports into one
   filter-bracken      Filters Bracken abundance tables
+  filter-kreport      Drops report taxa with too little minimizer evidence
   alpha-diversity     Computes alpha diversity from Bracken output
   beta-diversity      Computes Bray–Curtis beta diversity
   make-kreport        Builds a Kraken report from a log + taxonomy
@@ -197,6 +199,20 @@ krakenclip make-kreport --log sample.kraken --taxonomy taxonomy.txt -o sample.kr
 
 Counts are aggregated from the log without storing read IDs. The report is byte-identical to `make_kreport.py`: only taxa with reads, children sorted by clade reads, `%6.2f` percentages. Differences: taxids missing from the taxonomy are reported under root with rank `-` and a warning (KrakenTools aborts), and with `--use-read-len` percentages are relative to the total length (KrakenTools divides by the number of reads).
 
+### `filter-kreport`
+
+Drops report taxa with too little k-mer evidence, the usual false positives of k-mer classifiers (many reads, few distinct minimizers):
+
+```bash
+kraken2 --db db --report-minimizer-data --report sample.kreport reads.fq > /dev/null
+krakenclip filter-kreport sample.kreport -o sample.filtered.kreport \
+  --min-distinct-minimizers 1000 --ranks S
+```
+
+- Thresholds: `--min-distinct-minimizers` (column 5 of a `--report-minimizer-data` report, or KrakenUniq's unique k-mers), `--min-reads` (clade reads) and `--min-distinct-per-read`. `--ranks S,G` restricts filtering to those rank codes (`S` also covers `S1`, …); unclassified and root are always kept.
+- A taxon is dropped when it fails and no descendant is kept; its direct reads move to its nearest kept ancestor, so clade counts, percentages and the total are unchanged. Kept lines are copied byte for byte except for the direct-read column.
+- Thresholds depend on the database, read length and sequencing depth: calibrate them with negative controls rather than reusing published values.
+
 ### `reclassify`
 
 Re-calls Kraken2 per-read output at a new `--confidence` without classifying again: the k-mer hit list Kraken2 writes for each read holds everything its `ResolveTree` uses, so with the database taxonomy the call can be recomputed for any threshold (the approach of StringMeUP and Conifer). Classify once at a low confidence, then explore thresholds in seconds:
@@ -226,11 +242,13 @@ krakenclip make-ktaxonomy --nodes db/taxonomy/nodes.dmp --names db/taxonomy/name
 
 Output is byte-identical to `make_ktaxonomy.py`, except that NCBI's 2025 `domain` rank is coded `D` like `superkingdom` (see below); `--raw-ranks` restores the KrakenTools output exactly.
 
-### NCBI 2025 taxonomy: domains coded as `R2`
+### Rank codes: NCBI 2025 domains and Kraken2 2.1.3
 
 In 2025 NCBI renamed the `superkingdom` rank to `domain` (Bacteria, Archaea, Eukaryota); Viruses became `acellular root` and *cellular organisms* `cellular root`. Kraken2 up to 2.1.6, the prebuilt indexes built with it and `make_ktaxonomy.py` only know `superkingdom`, so they code the domains as unranked `R2` and the unranked levels below them as `R3`, `R4`, …. Domain-level filters then return nothing and MPA/Krona lineages lose their `d__` level (Kraken2 2.17 fixed this by mapping both ranks to `D`; [DerrickWood/kraken2#991](https://github.com/DerrickWood/kraken2/issues/991)).
 
 KrakenClip recodes such reports and taxonomies as it reads them: a domain coded `R<n>` (taxid 2, 2157 or 2759, or named Bacteria/Archaea/Eukaryota) becomes `D`, and the `R<m>` levels in its subtree become `D<m-n>`, which is what Kraken2 ≥ 2.17 writes. Reports that already use `D` are unchanged. As in Kraken2 2.17, Viruses stay unranked (`R1`), so with a 2025 taxonomy there is no `d__Viruses` level. The global `--raw-ranks` flag turns the recoding off (`krakenclip --raw-ranks ...`).
+
+Separately, Kraken2 2.1.3 builds rank codes with undefined behaviour (`string rank_str(&rank_code, 0, 1)`, fixed in 2.1.5), and some builds, among them the Ubuntu 24.04 package, write `1` instead of `R1` and an empty code for Bacteria/Archaea/Eukaryota/Viruses. KrakenClip always repairs those codes (`--raw-ranks` does not turn this off): a digits-only code takes its parent's letter and an empty one on those taxa becomes `D`.
 
 ### `generate-test-data`
 
@@ -268,7 +286,7 @@ Benchmarks cover report parsing, extract, abundance/BIOM, MPA/Krona lineage expo
 cargo run --example basic_usage -- tests/fixtures/report_a.txt
 ```
 
-Public modules include `krk_parser`, `lineage`, `bracken`, `diversity`, `combine`, `confidence`, `ktaxonomy`, `ktaxonomy_builder`, `ranks`, `kreport_builder`, `logkrk_parser`, `sequence_processor`, `abundance_matrix`, and `biom`.
+Public modules include `krk_parser`, `lineage`, `bracken`, `diversity`, `combine`, `confidence`, `ktaxonomy`, `ktaxonomy_builder`, `ranks`, `kreport_builder`, `logkrk_parser`, `report_filter`, `sequence_processor`, `abundance_matrix`, and `biom`.
 
 ## Compatibility with KrakenTools
 
