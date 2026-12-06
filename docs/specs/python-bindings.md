@@ -381,18 +381,22 @@ Deviations and decisions:
   listed in 5.6).
 - `beta_diversity` takes the arguments of 5.3 as written; `tsv` input raises
   `ValueError` ("not available yet", phase 2).
-- Error mapping (4.5): an `io::Error` with an OS error code maps by kind
-  (`FileNotFoundError`, `PermissionError`, else `OSError`); one without a code
-  (a corrupt or truncated gzip stream) is a malformed file and raises
-  `KrakenClipError`. `read_report` prefixes the path to I/O errors; the other
-  functions rely on the core's messages (the table functions name the failing
-  file).
+- Error mapping (4.5), by `io::ErrorKind` (the core keeps the kind when it
+  adds context, but loses the OS code): `NotFound` -> `FileNotFoundError`,
+  `PermissionDenied` -> `PermissionError`, `IsADirectory` ->
+  `IsADirectoryError`, `InvalidData`/`InvalidInput`/`UnexpectedEof` (corrupt or
+  truncated gzip, invalid data) -> `KrakenClipError`, anything else ->
+  `OSError`. `read_report` prefixes the path to I/O errors; the table
+  functions name the failing file.
 - `-` reads stdin / writes stdout through the process file descriptors where
   the core supports it, not through `sys.stdin`/`sys.stdout`. Unlike the CLI,
   the bindings do not reject several `-` arguments in one call.
-- The wheel profile is passed on the command line
-  (`maturin build --profile release-python`), not set in `pyproject.toml`, so
-  `maturin develop` stays a fast debug build.
+- The wheel profile is the default in `pyproject.toml`
+  (`profile = "release-python"`), so `pip install ./python` and `maturin
+  build` unwind on panic. A `compile_error!` in `python/src/lib.rs` rejects
+  any build with `panic = "abort"` (for example `--release`). A fast debug
+  build is `maturin develop --profile dev` (a command-line `--profile`
+  overrides `pyproject.toml` in maturin 1.16); the CI `python` job uses it.
 - `deny(unsafe_code)` works with PyO3 0.30 and is set in `python/src/lib.rs`.
 - The `Dockerfile` dependency-fetch layer now copies `python/Cargo.toml` and a
   stub source, because the workspace member must exist for `cargo fetch`. The
@@ -403,4 +407,35 @@ Deviations and decisions:
   wheel builds. The Linux wheel built with `release-python` was installed in
   a clean virtualenv and passed the whole pytest suite.
 - Open questions in section 11 remain open (nothing is published).
+
+### Review round (see `python-bindings-review.md`)
+
+- R1: default profile and compile-time guard, as above. `pip install ./python`
+  and `maturin build --profile release-python` succeed and `maturin build
+  --release` fails with the guard's message. (An sdist would need the root
+  crate next to `python/`; only local installs are supported.)
+- R2: the kind table above replaces the old "no OS code" rule. Flate2 reports
+  a corrupt and a truncated gzip stream with kinds in the malformed-input
+  group; tests cover both, and directories for every path-reading function.
+- S1: `beta_diversity(level=...)` accepts `None`, `"all"` (any case) or one of
+  `D K P C O F G S` (case-sensitive), else `ValueError`. For kreports `K` is
+  passed on as `D` (the rank code kreports use); Bracken tables get the level
+  unchanged. The CLI's `--level` was not changed.
+- S2: duplicate user `sample_names` raise `ValueError` in `long_table`,
+  `cami_profile` and `beta_diversity`; `cami_profile` also rejects names that
+  collide as SampleIDs, naming both. Default beta names are now unique
+  through `diversity::default_sample_names` (`_<n>` for a repeated stem),
+  which the CLI's `beta-diversity` uses too (own commit, with a CLI test).
+- S3: `AbundanceMatrix::into_parts` (Rust test) replaces the two `to_vec()`
+  calls in `abundance_matrix`. Other borrowed-then-copied results: `read_report`,
+  `cami_profile`, `beta_diversity` and `alpha_diversity` already move their
+  data. `long_table_rows` clones the strings of each row from the borrowed
+  samples; left as is, because the CLI writer shares it and the copy is of the
+  same order as building the Python strings that follow.
+- S4: stdout (`"-"`) and forking notes in `python/README.md`.
+- O1: `alpha_diversity` accepts finite, integral, non-negative floats and
+  rejects `str`/`bytes`/`bytearray` as the whole argument (`TypeError`);
+  other bad values raise `ValueError`.
+- O2: `min_abundance` and `min_percentage` must be finite and non-negative.
+- Not run (no timings, as asked): no benchmarks.
 

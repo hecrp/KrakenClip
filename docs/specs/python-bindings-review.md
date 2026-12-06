@@ -34,7 +34,7 @@ reliable. Reason from the code.
 
 ---
 
-## R1 (required): release builds outside CI still abort the interpreter on panic
+## R1 (required) [done]: release builds outside CI still abort the interpreter on panic
 
 `[profile.release]` sets `panic = 'abort'`. The wheel job passes
 `--profile release-python`. Two other ways to build still use the plain
@@ -82,7 +82,7 @@ build. That is a fair goal, but correctness has to come first.
 - The CI `python` job still builds in debug.
 - §12 of `python-bindings.md` is updated to match.
 
-## R2 (required): OS errors are reported as `KrakenClipError` when the core re-wraps them
+## R2 (required) [done]: OS errors are reported as `KrakenClipError` when the core re-wraps them
 
 `io_error` (`python/src/lib.rs:53`) decides "malformed file" from
 `error.raw_os_error().is_none()`. But `read_report` (`lib.rs:234`),
@@ -129,7 +129,7 @@ the Python mapping to cover it.
 
 ---
 
-## S1 (should): `beta_diversity` accepts any `level` and silently returns zeros
+## S1 [done] (should): `beta_diversity` accepts any `level` and silently returns zeros
 
 `beta_diversity(..., input_type="kreport", level="X")` and `level="s"` (lower
 case) both return an all-zero distance matrix, because no row's rank starts
@@ -145,7 +145,7 @@ must say so.
 **Accept when**: tests show `level="X"` and `level="s"` raise `ValueError`,
 and `level="all"` and `level=None` give identical results.
 
-## S2 (should): duplicate sample names are accepted silently
+## S2 [done] (should): duplicate sample names are accepted silently
 
 - `long_table(paths, sample_names=["a", "a"])` mixes two samples under one
   label.
@@ -169,7 +169,7 @@ and `level="all"` and `level=None` give identical results.
 
 **Accept when**: tests cover all three cases.
 
-## S3 (should, performance): `abundance_matrix` clones the whole matrix
+## S3 [done] (should, performance): `abundance_matrix` clones the whole matrix
 
 `python/src/lib.rs:355` does `matrix.sample_names().to_vec()` and
 `matrix.rows().to_vec()`. That copies every row, its name string and its
@@ -184,7 +184,7 @@ test that `into_parts` equals `(sample_names().to_vec(), rows().to_vec())`.
 The same pattern applies anywhere else the bindings get a borrowed result and
 then copy it. Look for any other case while you are there.
 
-## S4 (should): documentation gaps
+## S4 [done] (should): documentation gaps
 
 Add to `python/README.md`, briefly:
 
@@ -199,7 +199,7 @@ Add to `python/README.md`, briefly:
 
 ---
 
-## O1 (optional): `alpha_diversity` rejects integral floats
+## O1 [done] (optional): `alpha_diversity` rejects integral floats
 
 `alpha_diversity([1.0, 2.0, 3.0])` raises `TypeError` ("'float' object
 cannot be interpreted as an integer"). Pandas columns often become `float64`
@@ -212,7 +212,7 @@ needs counts. Keep rejecting `str` and `bytes` passed as the whole `counts`
 argument: today `alpha_diversity(b"abc")` returns a value, because iterating
 `bytes` yields ints.
 
-## O2 (optional): non-finite thresholds
+## O2 [done] (optional): non-finite thresholds
 
 `min_abundance=float("inf")` and `min_percentage=float("inf")` are accepted
 and return empty results. Rejecting them with `is_finite()` next to the NaN
@@ -241,3 +241,13 @@ check would be consistent with the `pseudocount` validation.
   add timing measurements.
 - Update §12 of `python-bindings.md` to record what changed. Tick the items
   in this file, or note why one was skipped.
+
+## Resolution
+
+All items done on `claude/blissful-davinci-ug12um`; details and the few
+decisions (`K` as `D` for kreport levels, `long_table_rows` left borrowed) are
+in the "Review round" part of §12 of `python-bindings.md`. Checks run after
+the changes: `cargo fmt`, both clippy commands (1.86), `cargo test --locked`,
+`cargo bench --no-run`, `pytest python/tests` (112 passed) in a debug build
+and, for the optimized wheel, in a clean virtualenv. No timings were taken.
+

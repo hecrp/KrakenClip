@@ -333,11 +333,12 @@ The `python/` directory holds the `krakenclip` Python package: the same Rust cod
 
 ```bash
 pip install maturin
-maturin develop --release --manifest-path python/Cargo.toml   # into the active virtualenv
-maturin build --profile release-python --manifest-path python/Cargo.toml   # a wheel, in target/wheels
+maturin develop --profile dev --manifest-path python/Cargo.toml    # fast debug build, into the active virtualenv
+pip install ./python                                               # optimized install
+maturin build --profile release-python --manifest-path python/Cargo.toml   # an optimized wheel, in target/wheels
 ```
 
-Wheels use the `release-python` profile (`panic = "unwind"`, so a Rust panic raises an exception instead of aborting the interpreter); `[profile.release]` and the CLI are unchanged.
+Optimized builds use the `release-python` profile (the default in `python/pyproject.toml`): it unwinds on panic, so a Rust panic raises an exception instead of aborting the interpreter, whereas `[profile.release]` (the CLI) aborts. Do not pass `--release`: the build refuses to compile with an aborting profile.
 
 ```python
 import krakenclip as kc
@@ -362,7 +363,7 @@ Run the Python tests (they use the repository fixtures and, for the parity check
 
 ```bash
 pip install maturin pytest pandas
-maturin develop --manifest-path python/Cargo.toml
+maturin develop --profile dev --manifest-path python/Cargo.toml
 pytest python/tests
 ```
 
