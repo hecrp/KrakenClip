@@ -17,6 +17,12 @@ pub enum AlphaMetric {
     Simpson,
     InverseSimpson,
     Fisher,
+    /// Observed richness: taxa with reads.
+    Observed,
+    /// Pielou's evenness, Shannon / ln(richness).
+    Pielou,
+    /// Bias-corrected Chao1 richness estimate.
+    Chao1,
 }
 
 impl AlphaMetric {
@@ -27,6 +33,9 @@ impl AlphaMetric {
             "si" | "simpson" => Some(Self::Simpson),
             "isi" | "inverse-simpson" | "inverse_simpson" => Some(Self::InverseSimpson),
             "f" | "fisher" | "fisher-alpha" | "fisher_alpha" => Some(Self::Fisher),
+            "obs" | "observed" | "richness" => Some(Self::Observed),
+            "j" | "pielou" | "evenness" => Some(Self::Pielou),
+            "chao1" => Some(Self::Chao1),
             _ => None,
         }
     }
@@ -39,6 +48,8 @@ struct AlphaAccumulators {
     shannon_term: f64,
     max_count: f64,
     simpson_num: f64,
+    singletons: u64,
+    doubletons: u64,
 }
 
 impl AlphaAccumulators {
@@ -51,6 +62,13 @@ impl AlphaAccumulators {
         self.shannon_term += count * count.ln();
         self.max_count = self.max_count.max(count);
         self.simpson_num += count * (count - 1.0);
+        self.singletons += u64::from(count == 1.0);
+        self.doubletons += u64::from(count == 2.0);
+    }
+
+    /// Shannon entropy (natural log) of the observed counts.
+    fn shannon(&self) -> f64 {
+        self.total.ln() - self.shannon_term / self.total
     }
 
     fn finish(self, metric: AlphaMetric) -> f64 {
@@ -58,10 +76,7 @@ impl AlphaAccumulators {
             return 0.0;
         }
         match metric {
-            AlphaMetric::Shannon => {
-                let h = self.shannon_term / self.total - self.total.ln();
-                -h
-            }
+            AlphaMetric::Shannon => self.shannon(),
             AlphaMetric::BergerParker => self.max_count / self.total,
             AlphaMetric::Simpson => {
                 let denom = self.total * (self.total - 1.0);
@@ -85,6 +100,20 @@ impl AlphaAccumulators {
                 }
             }
             AlphaMetric::Fisher => fisher_alpha(self.total, self.richness as f64),
+            AlphaMetric::Observed => self.richness as f64,
+            AlphaMetric::Pielou => {
+                if self.richness < 2 {
+                    0.0
+                } else {
+                    self.shannon() / (self.richness as f64).ln()
+                }
+            }
+            AlphaMetric::Chao1 => {
+                // S_obs + F1 (F1 - 1) / (2 (F2 + 1)), defined with no
+                // doubletons (as scikit-bio's bias-corrected chao1).
+                let (f1, f2) = (self.singletons as f64, self.doubletons as f64);
+                self.richness as f64 + f1 * (f1 - 1.0) / (2.0 * (f2 + 1.0))
+            }
         }
     }
 }
@@ -373,15 +402,117 @@ pub fn bray_curtis(left: &SampleCounts, right: &SampleCounts) -> f64 {
     }
 }
 
+/// Jaccard distance on presence/absence: 1 - |shared taxa| / |all taxa|.
+pub fn jaccard(left: &SampleCounts, right: &SampleCounts) -> f64 {
+    let (mut i, mut j, mut shared) = (0, 0, 0_usize);
+    while let (Some(&(left_taxid, _)), Some(&(right_taxid, _))) =
+        (left.counts.get(i), right.counts.get(j))
+    {
+        match left_taxid.cmp(&right_taxid) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                shared += 1;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    let union = left.counts.len() + right.counts.len() - shared;
+    if union == 0 {
+        0.0
+    } else {
+        1.0 - shared as f64 / union as f64
+    }
+}
+
+/// Beta-diversity measure between samples.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BetaMetric {
+    /// Bray–Curtis dissimilarity on counts (KrakenTools' measure).
+    BrayCurtis,
+    /// Jaccard distance on presence/absence.
+    Jaccard,
+    /// Aitchison distance: Euclidean distance between centred log-ratio
+    /// (CLR) transforms, with `pseudocount` added to every count of the
+    /// taxa present in any sample. Compositional, so unaffected by
+    /// sequencing depth.
+    Aitchison { pseudocount: f64 },
+}
+
+impl BetaMetric {
+    pub fn parse(name: &str, pseudocount: f64) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "braycurtis" | "bray-curtis" | "bray_curtis" | "bc" => Some(Self::BrayCurtis),
+            "jaccard" => Some(Self::Jaccard),
+            "aitchison" | "clr" => Some(Self::Aitchison { pseudocount }),
+            _ => None,
+        }
+    }
+}
+
+/// CLR transform of each sample over the taxa present in any sample:
+/// `ln(x + pseudocount) - mean(ln(x + pseudocount))`.
+pub fn clr_vectors(samples: &[SampleCounts], pseudocount: f64) -> Vec<Vec<f64>> {
+    let mut taxa: Vec<u32> = samples
+        .iter()
+        .flat_map(|sample| sample.counts.iter().map(|(taxid, _)| *taxid))
+        .collect();
+    taxa.sort_unstable();
+    taxa.dedup();
+    samples
+        .par_iter()
+        .map(|sample| {
+            let mut logs = vec![pseudocount.ln(); taxa.len()];
+            for &(taxid, count) in &sample.counts {
+                let index = taxa.binary_search(&taxid).expect("taxid was collected");
+                logs[index] = (count as f64 + pseudocount).ln();
+            }
+            let mean = if logs.is_empty() {
+                0.0
+            } else {
+                logs.iter().sum::<f64>() / logs.len() as f64
+            };
+            logs.iter_mut().for_each(|value| *value -= mean);
+            logs
+        })
+        .collect()
+}
+
+fn euclidean(left: &[f64], right: &[f64]) -> f64 {
+    left.iter()
+        .zip(right)
+        .map(|(a, b)| (a - b) * (a - b))
+        .sum::<f64>()
+        .sqrt()
+}
+
+/// Bray–Curtis distance matrix.
 pub fn beta_matrix(samples: &[SampleCounts]) -> Vec<Vec<f64>> {
+    beta_matrix_with(samples, BetaMetric::BrayCurtis)
+}
+
+/// Symmetric distance matrix for `metric`.
+pub fn beta_matrix_with(samples: &[SampleCounts], metric: BetaMetric) -> Vec<Vec<f64>> {
     let n = samples.len();
     let mut matrix = vec![vec![0.0; n]; n];
+    let clr = match metric {
+        BetaMetric::Aitchison { pseudocount } => clr_vectors(samples, pseudocount),
+        _ => Vec::new(),
+    };
     let pairs: Vec<(usize, usize)> = (0..n)
         .flat_map(|i| ((i + 1)..n).map(move |j| (i, j)))
         .collect();
     let values: Vec<(usize, usize, f64)> = pairs
         .par_iter()
-        .map(|&(i, j)| (i, j, bray_curtis(&samples[i], &samples[j])))
+        .map(|&(i, j)| {
+            let value = match metric {
+                BetaMetric::BrayCurtis => bray_curtis(&samples[i], &samples[j]),
+                BetaMetric::Jaccard => jaccard(&samples[i], &samples[j]),
+                BetaMetric::Aitchison { .. } => euclidean(&clr[i], &clr[j]),
+            };
+            (i, j, value)
+        })
         .collect();
     for (i, j, value) in values {
         matrix[i][j] = value;
@@ -390,10 +521,22 @@ pub fn beta_matrix(samples: &[SampleCounts]) -> Vec<Vec<f64>> {
     matrix
 }
 
+/// Write a labelled distance matrix with three decimals (as KrakenTools
+/// prints Bray–Curtis).
 pub fn write_beta_matrix(
     samples: &[SampleCounts],
     matrix: &[Vec<f64>],
     output_file: &str,
+) -> Result<(), Box<dyn Error>> {
+    write_beta_matrix_with_precision(samples, matrix, output_file, 3)
+}
+
+/// Write a labelled distance matrix with `precision` decimals.
+pub fn write_beta_matrix_with_precision(
+    samples: &[SampleCounts],
+    matrix: &[Vec<f64>],
+    output_file: &str,
+    precision: usize,
 ) -> Result<(), Box<dyn Error>> {
     let mut writer = open_buf_writer(output_file)?;
     write!(writer, "sample")?;
@@ -404,7 +547,7 @@ pub fn write_beta_matrix(
     for (i, sample) in samples.iter().enumerate() {
         write!(writer, "{}", sample.name)?;
         for value in &matrix[i] {
-            write!(writer, "\t{value:.3}")?;
+            write!(writer, "\t{value:.precision$}")?;
         }
         writeln!(writer)?;
     }
@@ -480,6 +623,56 @@ mod tests {
         assert_eq!(samples[1].counts(), [(0, 5), (1, 12), (2, 2)]);
         let expected = 1.0 - 2.0 * 14.0 / (14.0 + 19.0);
         assert!((bray_curtis(&samples[0], &samples[1]) - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn richness_evenness_and_chao1() {
+        let counts = [1.0, 1.0, 1.0, 2.0, 5.0, 10.0];
+        assert_eq!(alpha_from_counts(counts, AlphaMetric::Observed), 6.0);
+        // F1 = 3, F2 = 1: 6 + 3 * 2 / (2 * 2) = 7.5.
+        assert!((alpha_from_counts(counts, AlphaMetric::Chao1) - 7.5).abs() < 1e-12);
+        let even = alpha_from_counts([4.0; 5], AlphaMetric::Pielou);
+        assert!((even - 1.0).abs() < 1e-12);
+        let shannon = alpha_from_counts(counts, AlphaMetric::Shannon);
+        let pielou = alpha_from_counts(counts, AlphaMetric::Pielou);
+        assert!((pielou - shannon / 6.0_f64.ln()).abs() < 1e-12);
+        assert_eq!(alpha_from_counts([7.0], AlphaMetric::Pielou), 0.0);
+        // scikit-bio 0.7.4 chao1 for these counts: 8.0 (no doubletons), 9.0.
+        let chao1 = |counts: &[f64]| alpha_from_counts(counts.iter().copied(), AlphaMetric::Chao1);
+        assert_eq!(chao1(&[1.0, 1.0, 1.0, 5.0, 10.0]), 8.0);
+        assert_eq!(chao1(&[1.0, 3.0, 3.0, 2.0, 2.0, 1.0, 1.0, 7.0]), 9.0);
+    }
+
+    #[test]
+    fn jaccard_counts_shared_taxa() {
+        let a = SampleCounts::new("a", [(1, 10), (2, 5), (3, 1)]);
+        let b = SampleCounts::new("b", [(2, 50), (3, 1), (4, 9)]);
+        assert!((jaccard(&a, &b) - 0.5).abs() < 1e-12); // 2 shared of 4
+        assert_eq!(jaccard(&a, &a.clone()), 0.0);
+        let empty = SampleCounts::new("e", []);
+        assert_eq!(jaccard(&empty, &empty.clone()), 0.0);
+    }
+
+    #[test]
+    fn aitchison_is_euclidean_distance_of_clr() {
+        let a = SampleCounts::new("a", [(1, 9), (2, 1)]);
+        let b = SampleCounts::new("b", [(1, 1), (3, 3)]);
+        // Taxa {1, 2, 3}, pseudocount 1: a = (10, 2, 1), b = (2, 1, 4).
+        let clr = |x: [f64; 3]| {
+            let logs = x.map(f64::ln);
+            let mean = logs.iter().sum::<f64>() / 3.0;
+            logs.map(|value| value - mean)
+        };
+        let (ca, cb) = (clr([10.0, 2.0, 1.0]), clr([2.0, 1.0, 4.0]));
+        let expected = (0..3).map(|i| (ca[i] - cb[i]).powi(2)).sum::<f64>().sqrt();
+        let matrix = beta_matrix_with(&[a.clone(), b], BetaMetric::Aitchison { pseudocount: 1.0 });
+        assert!((matrix[0][1] - expected).abs() < 1e-12);
+        assert_eq!(matrix[0][1], matrix[1][0]);
+        // Scaling a sample's counts barely moves it (exactly, without zeros).
+        let scaled = SampleCounts::new("s", [(1, 90), (2, 10)]);
+        let without_zeros =
+            beta_matrix_with(&[a, scaled], BetaMetric::Aitchison { pseudocount: 1e-9 });
+        assert!(without_zeros[0][1] < 1e-6);
     }
 
     #[test]

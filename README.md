@@ -21,7 +21,7 @@ KrakenClip implements functionality inspired by [KrakenTools](https://github.com
 - **Hierarchical MPA/Krona exports** with lineage paths compatible with KrakenTools semantics
 - **Multi-sample abundance matrices** in TSV and BIOM (sparse/dense)
 - **Parallel report combination** (`combine-kreports`) with per-sample columns or aggregated output
-- **Bracken filtering** and **alpha/beta diversity** (Shannon, Berger–Parker, Simpson, Fisher, Bray–Curtis)
+- **Bracken filtering** and **alpha/beta diversity** (Shannon, Berger–Parker, Simpson, Fisher, richness, Pielou, Chao1; Bray–Curtis, Jaccard, Aitchison)
 - **`make-kreport`** from classification logs + condensed taxonomy, and **`make-ktaxonomy`** to build that taxonomy
 - **`filter-kreport`**: drop false-positive taxa by distinct minimizers (Kraken2 `--report-minimizer-data`) or unique k-mers (KrakenUniq)
 - **`reclassify`**: re-call Kraken2 output at any `--confidence` offline, identical to re-running Kraken2
@@ -170,7 +170,7 @@ Recalculates `fraction_total_reads` over retained `new_est_reads` and sorts by a
 
 ### `alpha-diversity`
 
-Metrics: `shannon`, `berger-parker`, `simpson`, `inverse-simpson`, `fisher` (or the KrakenTools codes `Sh`, `BP`, `Si`, `ISi`, `F`; `--alpha`/`-a` and `--filename`/`-f` are accepted as in `alpha_diversity.py`).
+Metrics: `shannon`, `berger-parker`, `simpson`, `inverse-simpson`, `fisher` (or the KrakenTools codes `Sh`, `BP`, `Si`, `ISi`, `F`; `--alpha`/`-a` and `--filename`/`-f` are accepted as in `alpha_diversity.py`), plus `observed` (richness), `pielou` (evenness, Shannon / ln richness) and `chao1` (bias-corrected: S + F1(F1 − 1) / (2(F2 + 1))). The new metrics are checked against scikit-bio.
 
 ```bash
 krakenclip alpha-diversity --input sample.bracken --type shannon
@@ -184,7 +184,13 @@ krakenclip beta-diversity --input a.kreport b.kreport --output beta.tsv --type k
 krakenclip beta-diversity --input table.tsv --output beta.tsv --type tsv --cols 0,1
 ```
 
-Samples are loaded in parallel; Bray–Curtis pairs are computed on the upper triangle.
+`--metric` selects the distance: `braycurtis` (default, as KrakenTools, three decimals), `jaccard` (presence/absence) or `aitchison`, the Euclidean distance between centred log-ratio (CLR) transforms, which treats profiles as compositions and is not driven by sequencing depth. For Aitchison, `--pseudocount` (default 1) is added to every count of the taxa seen in any sample before the CLR; results are checked against scikit-bio's `clr`. Jaccard and Aitchison are written with six decimals.
+
+```bash
+krakenclip beta-diversity --input *.bracken --output aitchison.tsv --metric aitchison --pseudocount 0.5
+```
+
+Samples are loaded in parallel; pairs are computed on the upper triangle.
 
 Values match `beta_diversity.py`: kreports are compared on direct reads, and `--level` (`S`, `G`, `F`, `O`, ... or `all`, the default) keeps the rows whose rank code starts with it (`S` also keeps `S1`), for kreports and Bracken tables. The matrix is written as a labelled TSV instead of KrakenTools' stdout layout. With `--type tsv`, categories are matched across files by their exact text.
 

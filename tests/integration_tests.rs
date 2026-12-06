@@ -1277,3 +1277,70 @@ fn filter_kreport_uses_unique_kmers_of_krakenuniq_reports() {
         "{filtered}"
     );
 }
+
+#[test]
+fn diversity_metrics_match_scikit_bio() {
+    // Reference values: scikit-bio 0.7.4 on the KrakenTools Bracken
+    // fixtures (alpha_diversity with base e; clr(counts + 1) for Aitchison).
+    let fixtures = fixture("krakentools");
+    let bracken = |name: &str| fixtures.join(name).to_str().unwrap().to_string();
+    let alpha = |sample: &str, metric: &str| -> f64 {
+        let output = run(&["alpha-diversity", "-i", &bracken(sample), "--type", metric]);
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    for (sample, metric, expected) in [
+        ("sample1.bracken", "observed", 5.0),
+        ("sample1.bracken", "pielou", 0.9208461759659322),
+        ("sample2.bracken", "pielou", 0.745378049869148),
+        ("sample2.bracken", "chao1", 6.0),
+    ] {
+        let value = alpha(sample, metric);
+        assert!(
+            (value - expected).abs() < 1e-6,
+            "{sample} {metric}: {value}"
+        );
+    }
+
+    let beta = |metric: &str| -> f64 {
+        let output = run(&[
+            "beta-diversity",
+            "-i",
+            &bracken("sample1.bracken"),
+            &bracken("sample2.bracken"),
+            "--metric",
+            metric,
+            "-o",
+            "-",
+        ]);
+        assert!(output.status.success(), "{output:?}");
+        let matrix = String::from_utf8(output.stdout).unwrap();
+        matrix
+            .lines()
+            .nth(1)
+            .unwrap()
+            .split('\t')
+            .nth(2)
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    assert!((beta("aitchison") - 3.3563728784785196).abs() < 1e-6);
+    assert!((beta("jaccard") - 0.16666666666666666).abs() < 1e-6);
+    // Unknown metrics are rejected.
+    let output = run(&[
+        "beta-diversity",
+        "-i",
+        &bracken("sample1.bracken"),
+        &bracken("sample2.bracken"),
+        "--metric",
+        "unknown",
+        "-o",
+        "-",
+    ]);
+    assert!(!output.status.success());
+}

@@ -4,9 +4,9 @@ use crate::bracken::{filter_bracken, parse_bracken_file, write_bracken_file};
 use crate::combine::{self, CombineOptions};
 use crate::confidence;
 use crate::diversity::{
-    alpha_from_bracken, beta_matrix, default_sample_name, intern_categories,
+    alpha_from_bracken, beta_matrix_with, default_sample_name, intern_categories,
     load_category_counts_tsv, load_sample_counts_bracken, load_sample_counts_kreport,
-    write_beta_matrix, AlphaMetric,
+    write_beta_matrix_with_precision, AlphaMetric, BetaMetric,
 };
 use crate::generate_test_data;
 use crate::io_util::{open_buf_writer, STDIO_PATH};
@@ -197,7 +197,8 @@ struct AlphaDiversityArgs {
     #[arg(short, long, visible_alias = "filename", short_alias = 'f')]
     input: String,
     /// Alpha metric: shannon (Sh), berger-parker (BP), simpson (Si),
-    /// inverse-simpson (ISi) or fisher (F)
+    /// inverse-simpson (ISi), fisher (F), observed (richness), pielou (J)
+    /// or chao1
     #[arg(
         long = "type",
         visible_alias = "alpha",
@@ -224,6 +225,13 @@ struct BetaDiversityArgs {
     /// Category,count columns for generic TSV inputs
     #[arg(long = "cols", default_value = "0,1")]
     cols: String,
+    /// Distance: braycurtis (KrakenTools), jaccard (presence/absence) or
+    /// aitchison (Euclidean distance of CLR-transformed counts)
+    #[arg(long, default_value = "braycurtis")]
+    metric: String,
+    /// Pseudocount added to every count before the CLR (aitchison only)
+    #[arg(long, default_value_t = 1.0)]
+    pseudocount: f64,
 }
 
 #[derive(Args)]
@@ -827,6 +835,15 @@ fn run_alpha_diversity(args: AlphaDiversityArgs) -> Result<(), Box<dyn Error>> {
 
 fn run_beta_diversity(args: BetaDiversityArgs) -> Result<(), Box<dyn Error>> {
     check_single_stdio(args.input.iter().map(String::as_str), "input")?;
+    if !(args.pseudocount > 0.0 && args.pseudocount.is_finite()) {
+        return Err("--pseudocount must be a positive number".into());
+    }
+    let metric = BetaMetric::parse(&args.metric, args.pseudocount).ok_or_else(|| {
+        format!(
+            "unsupported beta metric '{}' (use braycurtis, jaccard or aitchison)",
+            args.metric
+        )
+    })?;
     type LoadResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
     let send_error = |e: Box<dyn Error>| -> Box<dyn Error + Send + Sync> { e.to_string().into() };
     let names: Vec<String> = args
@@ -879,8 +896,14 @@ fn run_beta_diversity(args: BetaDiversityArgs) -> Result<(), Box<dyn Error>> {
         other => Err(format!("unsupported beta input type '{other}'").into()),
     };
     let samples = samples.map_err(|e| e.to_string())?;
-    let matrix = beta_matrix(&samples);
-    write_beta_matrix(&samples, &matrix, &args.output)?;
+    let matrix = beta_matrix_with(&samples, metric);
+    // Bray–Curtis keeps KrakenTools' three decimals.
+    let precision = if metric == BetaMetric::BrayCurtis {
+        3
+    } else {
+        6
+    };
+    write_beta_matrix_with_precision(&samples, &matrix, &args.output, precision)?;
     eprintln!("Beta diversity matrix written to {}", args.output);
     Ok(())
 }
