@@ -22,6 +22,9 @@ pandas = ["pandas>=2"]
 python-source = "."
 module-name = "krakenclip._krakenclip"
 features = ["pyo3/extension-module"]
+# Wheels and `pip install` must unwind on panic (the root release profile
+# aborts); for a fast debug build use `maturin develop --profile dev`.
+profile = "release-python"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

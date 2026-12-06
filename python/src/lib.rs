@@ -11,22 +11,36 @@
 
 #![deny(unsafe_code)]
 
+// A panic in an aborting build would kill the interpreter instead of raising
+// `PanicException`. `[profile.release]` aborts, so release wheels must use
+// the `release-python` profile (the default in `pyproject.toml`); the dev
+// profile unwinds.
+#[cfg(panic = "abort")]
+compile_error!(
+    "the Python extension must unwind on panic: build with \
+     `--profile release-python` (wheels) or the dev profile"
+);
+
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::io;
 use std::path::PathBuf;
 
-use pyo3::exceptions::{PyFileNotFoundError, PyOSError, PyPermissionError, PyValueError};
+use pyo3::exceptions::{
+    PyFileNotFoundError, PyIsADirectoryError, PyOSError, PyPermissionError, PyTypeError,
+    PyValueError,
+};
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyDict, PyString};
+use pyo3::types::{PyAny, PyByteArray, PyBytes, PyDict, PyString};
 
 use krakenclip::abundance_matrix::{
     build_matrix, load_sample_rows, sample_jobs, validate_taxonomic_level, AbundanceMatrixError,
 };
 use krakenclip::bracken::{parse_bracken_file, BrackenError};
-use krakenclip::cami::{write_cami_to, CamiOptions};
+use krakenclip::cami::{sample_id, write_cami_to, CamiOptions};
 use krakenclip::confidence::{self, ReclassifyOptions};
 use krakenclip::diversity::{
-    alpha_from_bracken, alpha_from_counts, beta_matrix_with, default_sample_name, load_samples,
+    alpha_from_bracken, alpha_from_counts, beta_matrix_with, default_sample_names, load_samples,
     AlphaMetric, BetaMetric,
 };
 use krakenclip::kreport_builder;
@@ -50,15 +64,19 @@ const BETA_METRICS: &str = "braycurtis (bc), jaccard, aitchison (clr)";
 // Errors
 // ---------------------------------------------------------------------------
 
+/// Map by [`io::ErrorKind`], which the core keeps when it adds context to an
+/// error (the operating-system code is lost then, so it cannot be used).
+/// Decoding errors (a corrupt or truncated gzip stream, invalid data) mean the
+/// input is malformed.
 fn io_error(error: &io::Error) -> PyErr {
     let message = error.to_string();
     match error.kind() {
         io::ErrorKind::NotFound => PyFileNotFoundError::new_err(message),
         io::ErrorKind::PermissionDenied => PyPermissionError::new_err(message),
-        // An error without an operating-system code did not come from the
-        // disk or the OS but from decoding the input (a corrupt or truncated
-        // gzip stream, invalid data): the file is malformed.
-        _ if error.raw_os_error().is_none() => KrakenClipError::new_err(message),
+        io::ErrorKind::IsADirectory => PyIsADirectoryError::new_err(message),
+        io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput | io::ErrorKind::UnexpectedEof => {
+            KrakenClipError::new_err(message)
+        }
         _ => PyOSError::new_err(message),
     }
 }
@@ -116,6 +134,7 @@ fn paths_arg(object: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
 fn jobs_arg(paths: &[String], names: Option<Vec<String>>) -> PyResult<Vec<(String, String)>> {
     let mut jobs = sample_jobs(paths);
     if let Some(names) = names {
+        check_unique_names(&names)?;
         if names.len() != paths.len() {
             return Err(value_error(format!(
                 "sample_names has {} entries for {} paths",
@@ -130,6 +149,17 @@ fn jobs_arg(paths: &[String], names: Option<Vec<String>>) -> PyResult<Vec<(Strin
     Ok(jobs)
 }
 
+/// Samples are told apart by name: reject a name used twice.
+fn check_unique_names(names: &[String]) -> PyResult<()> {
+    let mut seen = HashSet::new();
+    match names.iter().find(|name| !seen.insert(name.as_str())) {
+        Some(name) => Err(value_error(format!(
+            "sample_names must be unique, but '{name}' is used more than once"
+        ))),
+        None => Ok(()),
+    }
+}
+
 fn check_level(level: &str) -> PyResult<()> {
     if validate_taxonomic_level(level) {
         Ok(())
@@ -140,13 +170,30 @@ fn check_level(level: &str) -> PyResult<()> {
     }
 }
 
+/// `None` and `all` (any case) keep every row; otherwise a rank code. For
+/// kreports `K` is the alias of `D`, as everywhere else.
+fn beta_level(level: Option<String>, kreport: bool) -> PyResult<Option<String>> {
+    match level {
+        None => Ok(None),
+        Some(level) if level.eq_ignore_ascii_case("all") => Ok(None),
+        Some(level) => {
+            check_level(&level)?;
+            Ok(Some(if kreport && level == "K" {
+                "D".to_string()
+            } else {
+                level
+            }))
+        }
+    }
+}
+
 fn check_non_negative(value: f64, what: &str) -> PyResult<()> {
     // Written so that NaN is rejected too.
-    if value >= 0.0 {
+    if value.is_finite() && value >= 0.0 {
         Ok(())
     } else {
         Err(value_error(format!(
-            "{what} cannot be negative, got {value}"
+            "{what} must be a finite, non-negative number, got {value}"
         )))
     }
 }
@@ -160,6 +207,16 @@ fn alpha_metric(name: &str) -> PyResult<AlphaMetric> {
 }
 
 fn counts_arg(counts: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
+    // Iterating bytes yields small ints and a str yields characters: neither
+    // is a list of counts.
+    if counts.is_instance_of::<PyString>()
+        || counts.is_instance_of::<PyBytes>()
+        || counts.is_instance_of::<PyByteArray>()
+    {
+        return Err(PyTypeError::new_err(
+            "counts must be a mapping or an iterable of integers, not str or bytes",
+        ));
+    }
     let mapping = counts.py().import("collections.abc")?.getattr("Mapping")?;
     let iterable = if counts.is_instance(&mapping)? {
         counts.call_method0("values")?
@@ -168,11 +225,19 @@ fn counts_arg(counts: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     };
     let mut values = Vec::new();
     for item in iterable.try_iter()? {
-        let count: i64 = item?.extract()?;
-        if count < 0 {
-            return Err(value_error("counts must not be negative"));
+        let item = item?;
+        // Integers first (exact); floats are accepted when integral, as
+        // pandas columns often become float64 after a merge or `fillna`.
+        let count = match item.extract::<i64>() {
+            Ok(count) => count as f64,
+            Err(_) => item.extract::<f64>()?,
+        };
+        if !(count.is_finite() && count >= 0.0 && count == count.trunc()) {
+            return Err(value_error(format!(
+                "counts must be non-negative integers, got {count}"
+            )));
         }
-        values.push(count as f64);
+        values.push(count);
     }
     Ok(values)
 }
@@ -265,8 +330,9 @@ fn read_report(py: Python<'_>, path: &Bound<'_, PyAny>) -> PyResult<Vec<ReportRo
 ///
 /// ``paths`` is one path or a list of paths. ``sample_names`` defaults to the
 /// CLI's naming: the file stem, ``sample_<n>`` for stdin, and ``_<n>`` added
-/// to repeated stems. ``level`` keeps only taxa of that exact rank code
-/// (``D``/``K``, ``P``, ``C``, ``O``, ``F``, ``G``, ``S``).
+/// to repeated stems; given names must be unique. ``level`` keeps only taxa
+/// of that exact rank code (``D``/``K``, ``P``, ``C``, ``O``, ``F``, ``G``,
+/// ``S``).
 #[pyfunction]
 #[pyo3(signature = (paths, sample_names=None, level=None))]
 fn long_table<'py>(
@@ -352,7 +418,7 @@ fn abundance_matrix<'py>(
             include_unclassified,
         )
         .map_err(|error| io_error(&error))?;
-        Ok::<_, PyErr>((matrix.sample_names().to_vec(), matrix.rows().to_vec()))
+        Ok::<_, PyErr>(matrix.into_parts())
     })?;
 
     let mut taxid = Vec::with_capacity(rows.len());
@@ -379,7 +445,9 @@ fn abundance_matrix<'py>(
 /// Returns the text of ``krakenclip abundance-matrix --format cami``: one
 /// section per report, separated by blank lines. Percentages are of classified
 /// reads, or of all reads with ``include_unclassified=True``; taxa below
-/// ``min_percentage`` are left out.
+/// ``min_percentage`` are left out. Sample names must be unique and must stay
+/// unique as CAMI SampleIDs (only ``A-Za-z0-9._`` are kept), since OPAL keys
+/// profiles by SampleID.
 #[pyfunction]
 #[pyo3(signature = (paths, sample_names=None, include_unclassified=false, min_percentage=0.0))]
 fn cami_profile(
@@ -391,6 +459,16 @@ fn cami_profile(
 ) -> PyResult<String> {
     let jobs = jobs_arg(&paths_arg(paths)?, sample_names)?;
     check_non_negative(min_percentage, "min_percentage")?;
+    // OPAL keys profiles by SampleID, which drops characters from the name.
+    let mut ids = HashMap::new();
+    for (_, name) in &jobs {
+        let id = sample_id(name);
+        if let Some(first) = ids.insert(id.clone(), name.as_str()) {
+            return Err(value_error(format!(
+                "sample names '{first}' and '{name}' both become the CAMI SampleID '{id}'"
+            )));
+        }
+    }
     py.detach(move || {
         let samples = load_sample_rows(&jobs).map_err(|error| io_error(&error))?;
         let options = CamiOptions {
@@ -410,7 +488,9 @@ fn cami_profile(
 /// Alpha diversity of a vector of counts.
 ///
 /// ``counts`` is a mapping (its values are used) or an iterable of
-/// non-negative integers. ``metric`` is one of shannon (sh), berger-parker
+/// non-negative integers; integral floats (``3.0``) are accepted, as pandas
+/// columns often become ``float64``. A ``str`` or ``bytes`` is not a list of
+/// counts (``TypeError``). ``metric`` is one of shannon (sh), berger-parker
 /// (bp), simpson (si), inverse-simpson (isi), fisher (f), observed (obs),
 /// pielou (j) or chao1, as in ``krakenclip alpha-diversity --type``.
 #[pyfunction]
@@ -439,10 +519,13 @@ fn alpha_diversity_bracken(py: Python<'_>, path: &Bound<'_, PyAny>, metric: &str
 ///
 /// Returns ``(sample_names, matrix)`` with a symmetric ``matrix`` of
 /// distances. ``input_type`` is ``"bracken"`` (``new_est_reads``) or
-/// ``"kreport"`` (direct reads); ``level`` keeps the rows whose rank code
-/// starts with it (``"all"`` or ``None`` keeps every row). ``metric`` is
-/// braycurtis (bc), jaccard or aitchison (clr); ``pseudocount`` only applies
-/// to aitchison. Sample names default to the file stems.
+/// ``"kreport"`` (direct reads); ``level`` is ``None`` or ``"all"`` (every
+/// row) or one of ``D``/``K``, ``P``, ``C``, ``O``, ``F``, ``G``, ``S``, which
+/// keeps the rows whose rank code starts with it (``S`` also keeps ``S1``);
+/// anything else raises ``ValueError``. ``metric`` is braycurtis (bc),
+/// jaccard or aitchison (clr); ``pseudocount`` only applies to aitchison.
+/// Sample names default to the file stems, with ``_<n>`` added to a repeated
+/// stem; given names must be unique.
 #[pyfunction]
 #[pyo3(signature = (
     paths,
@@ -485,20 +568,20 @@ fn beta_diversity(
             )))
         }
     };
+    let level = beta_level(level, kreport)?;
     let names = match sample_names {
-        Some(names) if names.len() != paths.len() => {
-            return Err(value_error(format!(
-                "sample_names has {} entries for {} paths",
-                names.len(),
-                paths.len()
-            )))
+        Some(names) => {
+            check_unique_names(&names)?;
+            if names.len() != paths.len() {
+                return Err(value_error(format!(
+                    "sample_names has {} entries for {} paths",
+                    names.len(),
+                    paths.len()
+                )));
+            }
+            names
         }
-        Some(names) => names,
-        None => paths
-            .iter()
-            .enumerate()
-            .map(|(index, path)| default_sample_name(path, index))
-            .collect(),
+        None => default_sample_names(&paths),
     };
     py.detach(move || {
         let samples = load_samples(&paths, &names, kreport, level.as_deref())

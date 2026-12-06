@@ -256,3 +256,145 @@ def test_calls_release_the_gil_while_blocked_on_io(tmp_path):
     writer.wait()
     assert result["rows"] == kc.read_report(REPORT)
     assert ticks >= 10
+
+
+# --- review round: error kinds, levels, names, counts ----------------------
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda path: kc.read_report(path),
+        lambda path: kc.long_table([path]),
+        lambda path: kc.abundance_matrix([path]),
+        lambda path: kc.cami_profile([path]),
+        lambda path: kc.alpha_diversity_bracken(path),
+        lambda path: kc.beta_diversity([path]),
+    ],
+)
+def test_a_directory_is_an_is_a_directory_error(tmp_path, call):
+    with pytest.raises(IsADirectoryError):
+        call(tmp_path)
+
+
+def test_directory_errors_are_os_errors_not_malformed_input(tmp_path):
+    with pytest.raises(OSError) as raised:
+        kc.long_table([tmp_path])
+    assert not isinstance(raised.value, kc.KrakenClipError)
+
+
+def test_truncated_gzip_is_malformed_input(tmp_path):
+    import gzip
+
+    text = REPORT.read_bytes() * 50
+    whole = gzip.compress(text)
+    assert kc.read_report(_write(tmp_path / "whole.kreport.gz", whole))
+    cut = _write(tmp_path / "cut.kreport.gz", whole[: len(whole) // 2])
+    for call in (
+        lambda: kc.read_report(cut),
+        lambda: kc.long_table([cut]),
+        lambda: kc.abundance_matrix([cut]),
+        lambda: kc.beta_diversity([cut], input_type="kreport"),
+    ):
+        with pytest.raises(kc.KrakenClipError):
+            call()
+
+
+def _write(path, data):
+    path.write_bytes(data)
+    return path
+
+
+@pytest.mark.parametrize("level", ["X", "s", "Species", ""])
+@pytest.mark.parametrize("input_type", ["bracken", "kreport"])
+def test_beta_level_must_be_a_rank_code(level, input_type):
+    path = S1 if input_type == "bracken" else REPORT
+    with pytest.raises(ValueError, match="taxonomic level"):
+        kc.beta_diversity([path, path], input_type=input_type, level=level)
+
+
+@pytest.mark.parametrize("input_type", ["bracken", "kreport"])
+def test_beta_level_all_and_none_are_the_same(input_type):
+    path = S1 if input_type == "bracken" else REPORT
+    other = KRAKENTOOLS / "sample2.bracken" if input_type == "bracken" else KRAKENTOOLS / "sample1.krakenuniq"
+    pair = [path, other]
+    expected = kc.beta_diversity(pair, input_type=input_type, metric="jaccard")
+    for level in (None, "all", "ALL", "All"):
+        assert kc.beta_diversity(pair, input_type=input_type, metric="jaccard", level=level) == expected
+
+
+def test_beta_kreport_level_k_is_the_domain_alias():
+    pair = [REPORT, KRAKENTOOLS / "sample1.krakenuniq"]
+    by_k = kc.beta_diversity(pair, input_type="kreport", metric="jaccard", level="K")
+    by_d = kc.beta_diversity(pair, input_type="kreport", metric="jaccard", level="D")
+    assert by_k == by_d
+
+
+def test_duplicate_sample_names_are_rejected(tmp_path):
+    with pytest.raises(ValueError, match="'a'.*more than once"):
+        kc.long_table([REPORT, REPORT], sample_names=["a", "a"])
+    with pytest.raises(ValueError, match="'a'"):
+        kc.cami_profile([REPORT, REPORT], sample_names=["a", "a"])
+    with pytest.raises(ValueError, match="'a'"):
+        kc.beta_diversity([S1, S1], sample_names=["a", "a"])
+    # Distinct names that become the same CAMI SampleID name both originals.
+    with pytest.raises(ValueError, match="'a b'.*'a\\?b'.*a_b"):
+        kc.cami_profile([REPORT, REPORT], sample_names=["a b", "a?b"])
+    assert kc.cami_profile([REPORT, REPORT], sample_names=["a b", "a.b"])
+
+
+def test_default_beta_names_are_unique(tmp_path):
+    for sub in ("x", "y"):
+        (tmp_path / sub).mkdir()
+        (tmp_path / sub / "r.bracken").write_bytes(S1.read_bytes())
+    pair = [tmp_path / "x" / "r.bracken", tmp_path / "y" / "r.bracken"]
+    names, matrix = kc.beta_diversity(pair)
+    assert names == ["r", "r_2"]
+    assert matrix[0][1] == 0.0
+
+
+def test_default_table_names_are_unique(tmp_path):
+    (tmp_path / "x").mkdir()
+    copy = tmp_path / "x" / REPORT.name
+    copy.write_bytes(REPORT.read_bytes())
+    assert sorted(set(kc.long_table([REPORT, copy])["sample"])) == ["report", "report_2"]
+    sections = kc.cami_profile([REPORT, copy]).count("@SampleID:")
+    assert sections == 2
+
+
+@pytest.mark.parametrize("name", ["min_abundance", "min_percentage"])
+def test_infinite_thresholds_are_rejected(name):
+    function = kc.abundance_matrix if name == "min_abundance" else kc.cami_profile
+    for bad in (float("inf"), float("-inf"), float("nan"), -1):
+        with pytest.raises(ValueError, match="finite, non-negative"):
+            function([REPORT], **{name: bad})
+    function([REPORT], **{name: 0})
+
+
+def test_alpha_diversity_accepts_integral_floats():
+    ints = kc.alpha_diversity([1, 2, 3, 10], "shannon")
+    assert kc.alpha_diversity([1.0, 2.0, 3.0, 10.0], "shannon") == ints
+    assert kc.alpha_diversity({1: 1.0, 2: 2.0, 3: 3.0, 4: 10.0}) == ints
+    assert kc.alpha_diversity(iter([True, 2, 3.0]), "observed") == 3.0
+    pd = pytest.importorskip("pandas")
+    series = pd.Series([1, 2, 3, 10], dtype="float64")
+    assert kc.alpha_diversity(series) == ints
+    assert kc.alpha_diversity(pd.Series([1, 2, 3, 10])) == ints
+    frame = kc.long_table_df(REPORT)
+    assert kc.alpha_diversity(frame["clade_reads"].astype("float64")) == kc.alpha_diversity(
+        frame["clade_reads"]
+    )
+
+
+@pytest.mark.parametrize("bad", [2.5, -1.0, float("nan"), float("inf"), -3])
+def test_alpha_diversity_rejects_non_counts(bad):
+    with pytest.raises(ValueError, match="non-negative integers"):
+        kc.alpha_diversity([1, bad])
+
+
+@pytest.mark.parametrize("bad", ["abc", b"abc", bytearray(b"abc")])
+def test_alpha_diversity_rejects_strings_and_bytes(bad):
+    with pytest.raises(TypeError):
+        kc.alpha_diversity(bad)
+    with pytest.raises(TypeError):
+        kc.alpha_diversity(["x"])

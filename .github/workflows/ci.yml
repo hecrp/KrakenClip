@@ -61,7 +61,7 @@ jobs:
           python -m venv .venv
           . .venv/bin/activate
           pip install maturin pytest pandas
-          maturin develop --manifest-path python/Cargo.toml
+          maturin develop --profile dev --manifest-path python/Cargo.toml
           pytest python/tests
       - run: cargo +1.86 clippy --locked -p krakenclip-python --all-targets -- -D warnings
       - run: cargo fmt --all -- --check
