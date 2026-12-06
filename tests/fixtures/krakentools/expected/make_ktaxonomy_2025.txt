@@ -1,0 +1,38 @@
+1	|	1	|	R	|	0	|	root
+131567	|	1	|	R1	|	1	|	cellular organisms
+10239	|	1	|	R1	|	1	|	Viruses
+2	|	131567	|	R2	|	2	|	Bacteria
+2157	|	131567	|	R2	|	2	|	Archaea
+2759	|	131567	|	R2	|	2	|	Eukaryota
+2731341	|	10239	|	R2	|	2	|	Duplodnaviria
+1783272	|	2	|	R3	|	3	|	Terrabacteria group
+1224	|	2	|	P	|	3	|	Pseudomonadota
+28890	|	2157	|	P	|	3	|	Methanobacteriota
+33154	|	2759	|	R3	|	3	|	Opisthokonta
+28883	|	2731341	|	O	|	3	|	Caudovirales
+1239	|	1783272	|	P	|	4	|	Bacillota
+1236	|	1224	|	C	|	4	|	Gammaproteobacteria
+2290931	|	28890	|	P1	|	4	|	Stenosarchaea group
+33208	|	33154	|	R4	|	4	|	Metazoa
+10699	|	28883	|	F	|	4	|	Siphoviridae
+91061	|	1239	|	C	|	5	|	Bacilli
+91347	|	1236	|	O	|	5	|	Enterobacterales
+2242	|	2290931	|	S	|	5	|	Halobacterium salinarum
+7711	|	33208	|	P	|	5	|	Chordata
+186765	|	10699	|	G	|	5	|	Lambdavirus
+1385	|	91061	|	O	|	6	|	Bacillales
+543	|	91347	|	F	|	6	|	Enterobacteriaceae
+40674	|	7711	|	C	|	6	|	Mammalia
+10710	|	186765	|	S	|	6	|	Escherichia virus Lambda
+90964	|	1385	|	F	|	7	|	Staphylococcaceae
+561	|	543	|	G	|	7	|	Escherichia
+590	|	543	|	G	|	7	|	Salmonella
+9443	|	40674	|	O	|	7	|	Primates
+1279	|	90964	|	G	|	8	|	Staphylococcus
+562	|	561	|	S	|	8	|	Escherichia coli
+28901	|	590	|	S	|	8	|	Salmonella enterica
+9604	|	9443	|	F	|	8	|	Hominidae
+1280	|	1279	|	S	|	9	|	Staphylococcus aureus
+83333	|	562	|	S1	|	9	|	Escherichia coli K-12
+9605	|	9604	|	G	|	9	|	Homo
+9606	|	9605	|	S	|	10	|	Homo sapiens

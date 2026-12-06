@@ -4,6 +4,7 @@ use std::io::BufRead;
 use std::time::Instant;
 
 use crate::io_util::{open_buf_reader, open_buf_writer};
+use crate::ranks::DomainRankFixer;
 
 const TAB_CHAR: u8 = b'\t';
 const SPACE_CHAR: u8 = b' ';
@@ -285,12 +286,14 @@ pub fn build_hierarchy_optimized(entries: Vec<TaxonEntry>) -> Vec<TaxonEntry> {
     hierarchy
 }
 
-/// Call `visit` with each parsed report line and its 1-based line number.
-/// Plain and gzip-compressed reports are accepted.
+/// Call `visit` with each parsed report line. Plain and gzip-compressed
+/// reports are accepted. Domains that Kraken2 <= 2.1.6 coded as unranked
+/// (`R2`, see [`crate::ranks`]) are recoded to `D` unless recoding is off.
 fn for_each_report_line<F>(file_path: &str, mut visit: F) -> std::io::Result<()>
 where
     F: FnMut(TaxonEntry),
 {
+    let mut fixer = crate::ranks::domain_recoding().then(DomainRankFixer::new);
     let mut reader = open_buf_reader(file_path)?;
     let mut line = Vec::with_capacity(1024);
     let mut line_number = 0;
@@ -303,7 +306,10 @@ where
         if line.last() == Some(&NEWLINE_CHAR) {
             line.pop();
         }
-        if let Some(entry) = parse_line(&line, Some(line_number)) {
+        if let Some(mut entry) = parse_line(&line, Some(line_number)) {
+            if let Some(fixer) = fixer.as_mut() {
+                fixer.fix(entry.depth, entry.taxid, &entry.name, &mut entry.rank);
+            }
             visit(entry);
         }
     }

@@ -242,6 +242,119 @@ fn make_kreport_matches_krakentools() {
     }
 }
 
+// ------------------------------------------------------------- make_ktaxonomy
+
+fn make_ktaxonomy_args<'a>(nodes: &'a str, out: &'a Out) -> Vec<&'a str> {
+    vec![
+        "make-ktaxonomy",
+        "--nodes",
+        nodes,
+        "--names",
+        "ncbi/names.dmp",
+        "--seqid2taxid",
+        "ncbi/seqid2taxid.map",
+        "--output",
+        out.arg(),
+    ]
+}
+
+#[test]
+fn make_ktaxonomy_matches_krakentools() {
+    // A taxonomy with `superkingdom`: identical output, with or without
+    // domain recoding. The fixture covers condensation, child-before-parent
+    // lines, synonyms listed before the scientific name, a missing leaf and a
+    // taxon not linked to the root.
+    let out = Out::new("taxonomy.k2");
+    assert_output_matches(
+        &make_ktaxonomy_args("ncbi/nodes.dmp", &out),
+        &out,
+        "make_ktaxonomy.txt",
+    );
+
+    // NCBI 2025 taxonomy (`domain`, `cellular root`, `acellular root`,
+    // `realm`): byte-identical to make_ktaxonomy.py with --raw-ranks.
+    let out = Out::new("taxonomy_2025.k2");
+    let mut arguments = vec!["--raw-ranks"];
+    arguments.extend(make_ktaxonomy_args("ncbi/nodes_2025.dmp", &out));
+    assert_output_matches(&arguments, &out, "make_ktaxonomy_2025.txt");
+}
+
+#[test]
+fn make_ktaxonomy_codes_2025_domains_as_kraken2_2_17() {
+    // By default `domain` maps to `D` like `superkingdom`, as in Kraken2
+    // 2.17, so the output equals the pre-2025 one except for Viruses, which
+    // NCBI no longer ranks as a superkingdom (`acellular root`).
+    let out = Out::new("taxonomy_2025.k2");
+    krakenclip(&make_ktaxonomy_args("ncbi/nodes_2025.dmp", &out));
+    let legacy = expected("make_ktaxonomy.txt");
+    let recoded = out.read();
+    let differing: Vec<(&str, &str)> = legacy
+        .lines()
+        .zip(recoded.lines())
+        .filter(|(old, new)| old != new)
+        .collect();
+    assert_eq!(legacy.lines().count(), recoded.lines().count());
+    assert_eq!(
+        differing,
+        [
+            (
+                "10239\t|\t1\t|\tD\t|\t1\t|\tViruses",
+                "10239\t|\t1\t|\tR1\t|\t1\t|\tViruses"
+            ),
+            (
+                "2731341\t|\t10239\t|\tD1\t|\t2\t|\tDuplodnaviria",
+                "2731341\t|\t10239\t|\tR2\t|\t2\t|\tDuplodnaviria"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn reports_from_2025_taxonomy_get_their_domains_back() {
+    // make_kreport.py with a make_ktaxonomy.py taxonomy built from the 2025
+    // NCBI dump codes Bacteria as `R2`, and kreport2mpa.py then drops the
+    // `d__` level. Read with domain recoding, the same report gives the MPA
+    // KrakenTools writes for the pre-2025 taxonomy, minus the Viruses level.
+    let out = Out::new("out.mpa");
+    krakenclip(&[
+        "abundance-matrix",
+        "expected/make_kreport_ncbi_2025.kreport",
+        "--format",
+        "mpa",
+        "--output",
+        out.arg(),
+    ]);
+    let without_viruses = |text: &str| {
+        text.lines()
+            .map(|line| line.replace("d__Viruses|", ""))
+            .filter(|line| !line.starts_with("d__Viruses\t"))
+            .collect::<Vec<_>>()
+    };
+    let mpa = out.read();
+    assert!(mpa.contains("d__Bacteria\t100\n"), "{mpa}");
+    assert_eq!(
+        without_viruses(&mpa),
+        without_viruses(&expected("mpa_ncbi.txt"))
+    );
+
+    // --raw-ranks keeps make_kreport.py's codes untouched.
+    let out = Out::new("made.kreport");
+    assert_output_matches(
+        &[
+            "--raw-ranks",
+            "make-kreport",
+            "--log",
+            "sample1.kraken",
+            "--taxonomy",
+            "expected/make_ktaxonomy_2025.txt",
+            "--output",
+            out.arg(),
+        ],
+        &out,
+        "make_kreport_ncbi_2025.kreport",
+    );
+}
+
 // --------------------------------------------------------------- filter_bracken
 
 #[test]

@@ -11,6 +11,7 @@ use crate::generate_test_data;
 use crate::io_util::{open_buf_writer, STDIO_PATH};
 use crate::kreport_builder;
 use crate::krk_parser;
+use crate::ktaxonomy_builder;
 use crate::lineage::{self, LineageOptions};
 use crate::logkrk_parser;
 use crate::sequence_processor;
@@ -27,6 +28,12 @@ use std::time::Instant;
 #[derive(Parser)]
 #[command(version = env!("CARGO_PKG_VERSION"), about = "A high-performance toolkit for processing Kraken2 reports, logs, and sequence files")]
 struct Cli {
+    /// Keep rank codes exactly as written. By default, domains that Kraken2
+    /// <= 2.1.6 and make_ktaxonomy.py code as unranked with NCBI's 2025
+    /// taxonomy (Bacteria/Archaea/Eukaryota as `R2`) are recoded to `D`,
+    /// as Kraken2 >= 2.17 writes them.
+    #[arg(long = "raw-ranks", global = true)]
+    raw_ranks: bool,
     #[command(subcommand)]
     command: Commands,
 }
@@ -47,6 +54,9 @@ enum Commands {
     BetaDiversity(BetaDiversityArgs),
     #[command(name = "make-kreport")]
     MakeKreport(MakeKreportArgs),
+    /// Builds a make-kreport taxonomy from nodes.dmp, names.dmp and seqid2taxid.map
+    #[command(name = "make-ktaxonomy")]
+    MakeKtaxonomy(MakeKtaxonomyArgs),
     #[command(name = "generate-test-data")]
     GenerateTestData(GenerateTestDataArgs),
 }
@@ -202,6 +212,21 @@ struct MakeKreportArgs {
 }
 
 #[derive(Args)]
+struct MakeKtaxonomyArgs {
+    /// nodes.dmp from the database's taxonomy directory
+    #[arg(long)]
+    nodes: String,
+    /// names.dmp from the database's taxonomy directory
+    #[arg(long)]
+    names: String,
+    /// seqid2taxid.map from the database directory
+    #[arg(long)]
+    seqid2taxid: String,
+    #[arg(short, long)]
+    output: String,
+}
+
+#[derive(Args)]
 struct GenerateTestDataArgs {
     #[arg(short, long)]
     output: String,
@@ -216,6 +241,7 @@ struct GenerateTestDataArgs {
 
 pub fn run_cli() {
     let cli = Cli::parse();
+    crate::ranks::set_domain_recoding(!cli.raw_ranks);
     let result = match cli.command {
         Commands::Analyze(args) => run_analyze(args),
         Commands::Extract(args) => run_extract(args),
@@ -225,6 +251,7 @@ pub fn run_cli() {
         Commands::AlphaDiversity(args) => run_alpha_diversity(args),
         Commands::BetaDiversity(args) => run_beta_diversity(args),
         Commands::MakeKreport(args) => run_make_kreport(args),
+        Commands::MakeKtaxonomy(args) => run_make_ktaxonomy(args),
         Commands::GenerateTestData(args) => run_generate_test_data(args),
     };
     if let Err(e) = result {
@@ -787,6 +814,29 @@ fn run_make_kreport(args: MakeKreportArgs) -> Result<(), Box<dyn Error>> {
     check_single_stdio([args.log.as_str(), args.taxonomy.as_str()], "input")?;
     kreport_builder::make_kreport(&args.log, &args.taxonomy, &args.output, args.use_read_len)?;
     eprintln!("Kraken report written to {}", args.output);
+    Ok(())
+}
+
+fn run_make_ktaxonomy(args: MakeKtaxonomyArgs) -> Result<(), Box<dyn Error>> {
+    check_single_stdio(
+        [
+            args.nodes.as_str(),
+            args.names.as_str(),
+            args.seqid2taxid.as_str(),
+        ],
+        "input",
+    )?;
+    let summary = ktaxonomy_builder::make_ktaxonomy(
+        &args.nodes,
+        &args.names,
+        &args.seqid2taxid,
+        &args.output,
+        !crate::ranks::domain_recoding(),
+    )?;
+    eprintln!(
+        "Taxonomy with {} of {} taxa written to {}",
+        summary.taxa_written, summary.nodes_read, args.output
+    );
     Ok(())
 }
 

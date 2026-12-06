@@ -3,6 +3,7 @@ use std::error::Error;
 use std::io::BufRead;
 
 use crate::io_util::open_buf_reader;
+use crate::ranks::{misranked_domain, recoded_below_domain};
 use crate::tabular::parse_u32_field;
 
 #[derive(Debug, Clone)]
@@ -78,7 +79,39 @@ impl KTaxonomy {
             }
         }
 
+        if crate::ranks::domain_recoding() {
+            taxonomy.recode_domains();
+        }
         Ok(taxonomy)
+    }
+
+    /// Recode domains that `make_ktaxonomy.py` coded as unranked (`R<n>`,
+    /// with NCBI's 2025 `domain` rank) to `D`, and the unranked levels in
+    /// their subtrees from `R<m>` to `D<m-n>`. See [`crate::ranks`].
+    fn recode_domains(&mut self) {
+        let domains: Vec<(u32, u32)> = self
+            .nodes
+            .values()
+            .filter_map(|node| {
+                misranked_domain(&node.rank, node.taxid, &node.name)
+                    .map(|depth| (node.taxid, depth))
+            })
+            .collect();
+        for (domain, original) in domains {
+            if let Some(node) = self.nodes.get_mut(&domain) {
+                node.rank = "D".to_string();
+            }
+            let mut stack = self.nodes[&domain].children.clone();
+            while let Some(taxid) = stack.pop() {
+                let Some(node) = self.nodes.get_mut(&taxid) else {
+                    continue;
+                };
+                if let Some(code) = recoded_below_domain(&node.rank, original) {
+                    node.rank = code;
+                }
+                stack.extend(node.children.iter().copied());
+            }
+        }
     }
 
     pub fn get(&self, taxid: u32) -> Option<&KTaxonomyNode> {
@@ -108,5 +141,33 @@ mod tests {
         let tax = KTaxonomy::from_file(file.path().to_str().unwrap()).unwrap();
         assert_eq!(tax.get(3).unwrap().parent, 2);
         assert_eq!(tax.get(1).unwrap().children, vec![2]);
+    }
+
+    #[test]
+    fn recodes_domains_from_2025_ncbi_taxonomy() {
+        // make_ktaxonomy.py output for a taxonomy with the `domain` rank.
+        let mut file = NamedTempFile::new().unwrap();
+        for line in [
+            "1\t|\t1\t|\tR\t|\t0\t|\troot",
+            "131567\t|\t1\t|\tR1\t|\t1\t|\tcellular organisms",
+            "2\t|\t131567\t|\tR2\t|\t2\t|\tBacteria",
+            "1783272\t|\t2\t|\tR3\t|\t3\t|\tBacillati",
+            "1239\t|\t1783272\t|\tP\t|\t4\t|\tBacillota",
+            "10239\t|\t1\t|\tR1\t|\t1\t|\tViruses",
+        ] {
+            writeln!(file, "{line}").unwrap();
+        }
+        let tax = KTaxonomy::from_file(file.path().to_str().unwrap()).unwrap();
+        let rank = |taxid| tax.get(taxid).unwrap().rank.as_str();
+        assert_eq!(
+            [
+                rank(131567),
+                rank(2),
+                rank(1783272),
+                rank(1239),
+                rank(10239)
+            ],
+            ["R1", "D", "D1", "P", "R1"]
+        );
     }
 }

@@ -29,6 +29,16 @@ kt make_kreport.py -k sample2.kraken -t taxonomy.k2 -o sample2.kreport
 awk 'BEGIN { FS = OFS = "\t" } { print $1, $2, $3, $2 * 3, $2 * 2, $4, $5, $6 }' \
     sample2.kreport > sample2_minimizer.kreport
 
+# make_ktaxonomy.py on a pre-2025 (superkingdom) and a 2025 (domain) NCBI
+# taxonomy, and make_kreport.py/kreport2mpa.py with the resulting taxonomies.
+kt make_ktaxonomy.py --nodes ncbi/nodes.dmp --names ncbi/names.dmp \
+    --seqid2taxid ncbi/seqid2taxid.map -o expected/make_ktaxonomy.txt
+kt make_ktaxonomy.py --nodes ncbi/nodes_2025.dmp --names ncbi/names.dmp \
+    --seqid2taxid ncbi/seqid2taxid.map -o expected/make_ktaxonomy_2025.txt
+kt make_kreport.py -k sample1.kraken -t expected/make_ktaxonomy.txt -o expected/make_kreport_ncbi.kreport
+kt make_kreport.py -k sample1.kraken -t expected/make_ktaxonomy_2025.txt -o expected/make_kreport_ncbi_2025.kreport
+kt kreport2mpa.py -r expected/make_kreport_ncbi.kreport -o expected/mpa_ncbi.txt
+
 # kreport2mpa.py / combine_mpa.py
 kt kreport2mpa.py -r sample1.kreport -o expected/mpa_sample1.txt
 kt kreport2mpa.py -r sample1.kreport -o expected/mpa_sample1_header.txt --display-header

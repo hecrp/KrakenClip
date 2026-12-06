@@ -22,7 +22,8 @@ KrakenClip implements functionality inspired by [KrakenTools](https://github.com
 - **Multi-sample abundance matrices** in TSV and BIOM (sparse/dense)
 - **Parallel report combination** (`combine-kreports`) with per-sample columns or aggregated output
 - **Bracken filtering** and **alpha/beta diversity** (Shannon, Berger–Parker, Simpson, Fisher, Bray–Curtis)
-- **`make-kreport`** from classification logs + condensed taxonomy
+- **`make-kreport`** from classification logs + condensed taxonomy, and **`make-ktaxonomy`** to build that taxonomy
+- **NCBI 2025 taxonomy repair**: domains that Kraken2 ≤ 2.1.6 reports as `R2` are read as `D`
 - **Criterion benches** and synthetic generators for reports, Bracken tables, and logs
 - **Docker multi-arch image** for x86_64 and ARM64
 
@@ -96,6 +97,7 @@ Commands:
   alpha-diversity     Computes alpha diversity from Bracken output
   beta-diversity      Computes Bray–Curtis beta diversity
   make-kreport        Builds a Kraken report from a log + taxonomy
+  make-ktaxonomy      Builds a make-kreport taxonomy from nodes.dmp/names.dmp
   generate-test-data  Generates synthetic reports/logs/Bracken tables
 ```
 
@@ -193,6 +195,23 @@ krakenclip make-kreport --log sample.kraken --taxonomy taxonomy.txt -o sample.kr
 
 Counts are aggregated from the log without storing read IDs. The report is byte-identical to `make_kreport.py`: only taxa with reads, children sorted by clade reads, `%6.2f` percentages. Differences: taxids missing from the taxonomy are reported under root with rank `-` and a warning (KrakenTools aborts), and with `--use-read-len` percentages are relative to the total length (KrakenTools divides by the number of reads).
 
+### `make-ktaxonomy`
+
+Builds the condensed taxonomy for `make-kreport` from a Kraken database's taxonomy and sequence map, like `make_ktaxonomy.py`:
+
+```bash
+krakenclip make-ktaxonomy --nodes db/taxonomy/nodes.dmp --names db/taxonomy/names.dmp \
+  --seqid2taxid db/seqid2taxid.map -o db.ktaxonomy
+```
+
+Output is byte-identical to `make_ktaxonomy.py`, except that NCBI's 2025 `domain` rank is coded `D` like `superkingdom` (see below); `--raw-ranks` restores the KrakenTools output exactly.
+
+### NCBI 2025 taxonomy: domains coded as `R2`
+
+In 2025 NCBI renamed the `superkingdom` rank to `domain` (Bacteria, Archaea, Eukaryota); Viruses became `acellular root` and *cellular organisms* `cellular root`. Kraken2 up to 2.1.6, the prebuilt indexes built with it and `make_ktaxonomy.py` only know `superkingdom`, so they code the domains as unranked `R2` and the unranked levels below them as `R3`, `R4`, …. Domain-level filters then return nothing and MPA/Krona lineages lose their `d__` level (Kraken2 2.17 fixed this by mapping both ranks to `D`; [DerrickWood/kraken2#991](https://github.com/DerrickWood/kraken2/issues/991)).
+
+KrakenClip recodes such reports and taxonomies as it reads them: a domain coded `R<n>` (taxid 2, 2157 or 2759, or named Bacteria/Archaea/Eukaryota) becomes `D`, and the `R<m>` levels in its subtree become `D<m-n>`, which is what Kraken2 ≥ 2.17 writes. Reports that already use `D` are unchanged. As in Kraken2 2.17, Viruses stay unranked (`R1`), so with a 2025 taxonomy there is no `d__Viruses` level. The global `--raw-ranks` flag turns the recoding off (`krakenclip --raw-ranks ...`).
+
 ### `generate-test-data`
 
 ```bash
@@ -229,7 +248,7 @@ Benchmarks cover report parsing, extract, abundance/BIOM, MPA/Krona lineage expo
 cargo run --example basic_usage -- tests/fixtures/report_a.txt
 ```
 
-Public modules include `krk_parser`, `lineage`, `bracken`, `diversity`, `combine`, `ktaxonomy`, `kreport_builder`, `logkrk_parser`, `sequence_processor`, `abundance_matrix`, and `biom`.
+Public modules include `krk_parser`, `lineage`, `bracken`, `diversity`, `combine`, `ktaxonomy`, `ktaxonomy_builder`, `ranks`, `kreport_builder`, `logkrk_parser`, `sequence_processor`, `abundance_matrix`, and `biom`.
 
 ## Compatibility with KrakenTools
 
@@ -245,7 +264,7 @@ Implemented from public behavior of KrakenTools (not by copying GPL code) and ch
 | `alpha_diversity.py` | `alpha-diversity` | Same values (prints only the number); Fisher's alpha counts only taxa with reads |
 | `beta_diversity.py` | `beta-diversity` | Same values for bracken/kreport; also reads 8-column kreports, which KrakenTools misreads |
 | `make_kreport.py` | `make-kreport` | Byte-identical (see `make-kreport` for the two deliberate differences) |
-| `make_ktaxonomy.py` | — | Not implemented (offline DB tooling) |
+| `make_ktaxonomy.py` | `make-ktaxonomy` | Byte-identical; `domain` is also coded `D` unless `--raw-ranks` |
 | `fix_unmapped.py` | — | Not implemented |
 
 ## Testing
