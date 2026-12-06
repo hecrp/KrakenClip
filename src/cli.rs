@@ -7,7 +7,7 @@ use crate::cami::{self, CamiOptions};
 use crate::combine::{self, CombineOptions};
 use crate::confidence;
 use crate::diversity::{
-    alpha_from_bracken, beta_matrix_with, default_sample_name, intern_categories,
+    alpha_from_bracken, beta_matrix_with, default_sample_names, intern_categories,
     load_category_counts_tsv, load_samples, write_beta_matrix_with_precision, AlphaMetric,
     BetaMetric,
 };
@@ -878,12 +878,7 @@ fn run_beta_diversity(args: BetaDiversityArgs) -> Result<(), Box<dyn Error>> {
     })?;
     type LoadResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
     let send_error = |e: Box<dyn Error>| -> Box<dyn Error + Send + Sync> { e.to_string().into() };
-    let names: Vec<String> = args
-        .input
-        .iter()
-        .enumerate()
-        .map(|(index, path)| default_sample_name(path, index))
-        .collect();
+    let names = default_sample_names(&args.input);
 
     let samples: LoadResult<Vec<_>> = match args.input_type.as_str() {
         "bracken" | "kreport" => load_samples(

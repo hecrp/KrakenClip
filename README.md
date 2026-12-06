@@ -211,6 +211,8 @@ krakenclip beta-diversity --input table.tsv --output beta.tsv --type tsv --cols 
 krakenclip beta-diversity --input *.bracken --output aitchison.tsv --metric aitchison --pseudocount 0.5
 ```
 
+Samples are labelled with their file names without the extension; a name already used by an earlier file gets `_<n>` added (its 1-based position), so `x/r.bracken y/r.bracken` give the labels `r` and `r_2`.
+
 Samples are loaded in parallel; pairs are computed on the upper triangle.
 
 Values match `beta_diversity.py`: kreports are compared on direct reads, and `--level` (`S`, `G`, `F`, `O`, ... or `all`, the default) keeps the rows whose rank code starts with it (`S` also keeps `S1`), for kreports and Bracken tables. The matrix is written as a labelled TSV instead of KrakenTools' stdout layout. With `--type tsv`, categories are matched across files by their exact text.

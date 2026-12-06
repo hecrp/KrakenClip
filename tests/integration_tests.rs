@@ -439,6 +439,33 @@ fn beta_diversity_bracken_matrix() {
 }
 
 #[test]
+fn beta_diversity_gives_repeated_file_names_their_own_labels() {
+    let directory = tempdir().unwrap();
+    let mut inputs = Vec::new();
+    for sub in ["x", "y"] {
+        let path = directory.path().join(sub);
+        fs::create_dir(&path).unwrap();
+        let file = path.join("same.tsv");
+        fs::copy(fixture("bracken_sample.tsv"), &file).unwrap();
+        inputs.push(file);
+    }
+    let output = run(&[
+        "beta-diversity",
+        "--input",
+        inputs[0].to_str().unwrap(),
+        inputs[1].to_str().unwrap(),
+        "--output",
+        "-",
+    ]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let matrix = String::from_utf8(output.stdout).unwrap();
+    let mut lines = matrix.lines();
+    assert_eq!(lines.next(), Some("sample\tsame\tsame_2"));
+    assert!(lines.next().unwrap().starts_with("same\t"));
+    assert!(lines.next().unwrap().starts_with("same_2\t"));
+}
+
+#[test]
 fn make_kreport_from_log_and_taxonomy() {
     let directory = tempdir().unwrap();
     let output_file = directory.path().join("made.kreport");
