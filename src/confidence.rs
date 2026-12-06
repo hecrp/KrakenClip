@@ -145,11 +145,13 @@ impl TaxonTree {
                 score += count_of(ancestor);
                 ancestor = self.link(ancestor).0;
             }
-            if score > max_score {
-                max_score = score;
-                max_taxon = taxon;
-            } else if score == max_score {
-                max_taxon = self.lca(max_taxon, taxon);
+            match score.cmp(&max_score) {
+                std::cmp::Ordering::Greater => {
+                    max_score = score;
+                    max_taxon = taxon;
+                }
+                std::cmp::Ordering::Equal => max_taxon = self.lca(max_taxon, taxon),
+                std::cmp::Ordering::Less => {}
             }
         }
 
