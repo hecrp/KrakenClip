@@ -90,7 +90,7 @@ impl CombinedTree {
     fn add_report(&mut self, sample: usize, rows: &[FlatTaxon]) {
         let mut prev: Option<usize> = None;
         for row in rows {
-            let level_id = kuniq_rank(&row.rank);
+            let level_id = row.rank.as_str();
             self.total_reads = self.total_reads.saturating_add(row.direct_reads);
 
             if level_id == "U" {
@@ -142,21 +142,6 @@ impl CombinedTree {
             self.nodes[node].add_reads(sample, row.clade_reads, row.direct_reads);
             prev = Some(node);
         }
-    }
-}
-
-/// Map KrakenUniq rank words to Kraken rank codes.
-fn kuniq_rank(rank: &str) -> &str {
-    match rank {
-        "kingdom" => "K",
-        "superkingdom" => "D",
-        "phylum" => "P",
-        "class" => "C",
-        "order" => "O",
-        "family" => "F",
-        "genus" => "G",
-        "species" => "S",
-        other => other,
     }
 }
 

@@ -4,7 +4,7 @@ use std::io::BufRead;
 use std::time::Instant;
 
 use crate::io_util::{open_buf_reader, open_buf_writer};
-use crate::ranks::DomainRankFixer;
+use crate::ranks::{DomainRankFixer, RankNameCoder};
 
 const TAB_CHAR: u8 = b'\t';
 const SPACE_CHAR: u8 = b' ';
@@ -173,6 +173,17 @@ fn parse_number<T: std::str::FromStr + Default>(
     }
 }
 
+fn is_unsigned(bytes: &[u8]) -> bool {
+    let bytes = bytes.trim_ascii();
+    !bytes.is_empty() && bytes.iter().all(u8::is_ascii_digit)
+}
+
+/// Comment and column-header lines (KrakenUniq writes `#` metadata and a
+/// `%\treads\t...` header before the rows), and blank lines.
+fn is_report_header(line: &[u8]) -> bool {
+    matches!(line.first(), None | Some(b'#') | Some(b'%')) || line.trim_ascii().is_empty()
+}
+
 #[inline(always)]
 pub fn parse_line(line: &[u8], line_number: Option<usize>) -> Option<TaxonEntry> {
     // Standard reports have 6 columns; `--report-minimizer-data` reports have
@@ -206,8 +217,13 @@ pub fn parse_line(line: &[u8], line_number: Option<usize>) -> Option<TaxonEntry>
     let percentage_bytes = field(0, tab_positions[0]);
     let clade_bytes = field(tab_positions[0] + 1, tab_positions[1]);
     let direct_bytes = field(tab_positions[1] + 1, tab_positions[2]);
-    let rank_bytes = field(tab_positions[last - 2] + 1, tab_positions[last - 1]);
-    let taxid_bytes = field(tab_positions[last - 1] + 1, tab_positions[last]);
+    let mut rank_bytes = field(tab_positions[last - 2] + 1, tab_positions[last - 1]);
+    let mut taxid_bytes = field(tab_positions[last - 1] + 1, tab_positions[last]);
+    // KrakenUniq reports put the taxid before the rank (a name such as
+    // `species`), which `for_each_report_line` converts to a Kraken code.
+    if !is_unsigned(taxid_bytes) && is_unsigned(rank_bytes) {
+        std::mem::swap(&mut rank_bytes, &mut taxid_bytes);
+    }
     let name_start = tab_positions[last] + 1;
 
     let mut level = 0;
@@ -286,14 +302,16 @@ pub fn build_hierarchy_optimized(entries: Vec<TaxonEntry>) -> Vec<TaxonEntry> {
     hierarchy
 }
 
-/// Call `visit` with each parsed report line. Plain and gzip-compressed
-/// reports are accepted. Domains that Kraken2 <= 2.1.6 coded as unranked
+/// Call `visit` with each parsed report line. Kraken2 (6 or 8 columns) and
+/// KrakenUniq reports are accepted, plain or gzip-compressed; KrakenUniq rank
+/// names are converted to Kraken codes. Domains that Kraken2 <= 2.1.6 coded as unranked
 /// (`R2`, see [`crate::ranks`]) are recoded to `D` unless recoding is off.
 fn for_each_report_line<F>(file_path: &str, mut visit: F) -> std::io::Result<()>
 where
     F: FnMut(TaxonEntry),
 {
     let mut fixer = crate::ranks::domain_recoding().then(DomainRankFixer::new);
+    let mut rank_names = RankNameCoder::new();
     let mut reader = open_buf_reader(file_path)?;
     let mut line = Vec::with_capacity(1024);
     let mut line_number = 0;
@@ -306,7 +324,11 @@ where
         if line.last() == Some(&NEWLINE_CHAR) {
             line.pop();
         }
+        if is_report_header(&line) {
+            continue;
+        }
         if let Some(mut entry) = parse_line(&line, Some(line_number)) {
+            rank_names.code(entry.depth, entry.taxid, &mut entry.rank);
             if let Some(fixer) = fixer.as_mut() {
                 fixer.fix(entry.depth, entry.taxid, &entry.name, &mut entry.rank);
             }

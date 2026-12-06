@@ -16,7 +16,7 @@ KrakenClip implements functionality inspired by [KrakenTools](https://github.com
 ## Features
 
 - **Standalone binary** with no runtime Python/Biopython/NumPy dependencies
-- **Fast report parsing** with indexed taxonomy and flat streaming iterators
+- **Fast report parsing** with indexed taxonomy and flat streaming iterators; Kraken2 (6/8 columns) and KrakenUniq reports
 - **Sequence extraction** from FASTA/FASTQ, including gzip, paired-end, and `--max`
 - **Hierarchical MPA/Krona exports** with lineage paths compatible with KrakenTools semantics
 - **Multi-sample abundance matrices** in TSV and BIOM (sparse/dense)
@@ -144,7 +144,7 @@ MPA/Krona options: `--intermediate-ranks`, `--percentages`, `--keep-spaces`, `--
 
 MPA and Krona output is byte-identical to KrakenTools (see [Testing](#testing)). A single-report MPA gets the `#Classification` header only with `--display-header`; a merged table always has it, with each sample named after its report file (what `combine_mpa.py` shows for tables written with `--display-header`). Non-traditional ranks (`R1`, `S1`, ...) become `x__` levels and are only written with `--intermediate-ranks`; in Krona their direct reads go to the nearest traditional ancestor.
 
-Reports with the 8-column `--report-minimizer-data` layout are accepted everywhere.
+Reports with the 8-column `--report-minimizer-data` layout are accepted everywhere, and so are KrakenUniq reports (`%`, `reads`, `taxReads`, `kmers`, `dup`, `cov`, `taxID`, `rank`, `taxName`): the column layout is detected per line, `#` comment and `%` header lines are skipped, and rank names are converted to Kraken codes (`species` → `S`, `kingdom` → `K`, `superkingdom`/`domain` → `D`, unranked taxa → `R1`, `G1`, … from their parent, taxid 1 → `R`, taxid 0 → `U`). KrakenUniq MPA output is byte-identical to `kreport2mpa.py`; with `--intermediate-ranks` KrakenClip does not list root as `x__root`, and Krona output keeps the unclassified reads, which KrakenTools drops for KrakenUniq input. `combine-kreports` mixes KrakenUniq and Kraken2 reports (`combine_kreports.py` fails on KrakenUniq reports).
 
 ### `combine-kreports`
 
@@ -277,7 +277,7 @@ cargo bench --locked --no-run
 
 Fixtures under `tests/fixtures/` cover reports, logs, FASTA/FASTQ, Bracken, and condensed taxonomy.
 
-`tests/krakentools_parity.rs` runs every KrakenTools-equivalent command on `tests/fixtures/krakentools/` and compares the result with the output of the real KrakenTools scripts stored in `tests/fixtures/krakentools/expected/` (the KrakenTools commit is in `expected/KRAKENTOOLS_VERSION`). The fixtures include 6- and 8-column reports, intermediate ranks (`R1`, `D1`, `S1`, `K`) and sibling ties. To regenerate the references (needs Python with biopython, numpy and scipy):
+`tests/krakentools_parity.rs` runs every KrakenTools-equivalent command on `tests/fixtures/krakentools/` and compares the result with the output of the real KrakenTools scripts stored in `tests/fixtures/krakentools/expected/` (the KrakenTools commit is in `expected/KRAKENTOOLS_VERSION`). The fixtures include 6- and 8-column Kraken2 reports, a KrakenUniq report, pre-2025 and 2025 NCBI taxonomy dumps, intermediate ranks (`R1`, `D1`, `S1`, `K`) and sibling ties. To regenerate the references (needs Python with biopython, numpy and scipy):
 
 ```bash
 KRAKENTOOLS_DIR=/path/to/KrakenTools PYTHON=python3 tests/krakentools/generate_expected.sh

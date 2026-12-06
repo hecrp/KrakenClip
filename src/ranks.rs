@@ -54,6 +54,83 @@ pub fn recoded_below_domain(rank: &str, domain_depth: u32) -> Option<String> {
     (depth > domain_depth).then(|| format!("D{}", depth - domain_depth))
 }
 
+/// Kraken rank code for an NCBI rank name, as Kraken2 and
+/// `make_ktaxonomy.py` map them. `domain` maps to `D` when `domain_as_d` is
+/// set (Kraken2 >= 2.17); otherwise it is unranked like any other name.
+pub fn code_for_rank_name(rank: &str, domain_as_d: bool) -> Option<&'static str> {
+    Some(match rank {
+        "superkingdom" => "D",
+        "domain" if domain_as_d => "D",
+        "phylum" => "P",
+        "class" => "C",
+        "order" => "O",
+        "family" => "F",
+        "genus" => "G",
+        "species" => "S",
+        _ => return None,
+    })
+}
+
+/// Code of an unranked child of a taxon coded `parent`, following Kraken:
+/// `X` -> `X1`, `X<n>` -> `X<n+1>`.
+pub fn derived_code(parent: &str) -> String {
+    let digits = parent.trim_start_matches(|c: char| !c.is_ascii_digit());
+    let letters = &parent[..parent.len() - digits.len()];
+    let depth: u32 = digits.parse().unwrap_or(0);
+    let letters = if letters.is_empty() { "R" } else { letters };
+    format!("{letters}{}", depth + 1)
+}
+
+/// Converts the rank names of KrakenUniq reports (`species`, `no rank`, ...)
+/// to Kraken rank codes, in report (pre-)order: named ranks map with
+/// [`code_for_rank_name`] plus `kingdom` as `K` (as KrakenTools reads
+/// KrakenUniq reports), taxid 0 is `U`, taxid 1 is `R`, and other taxa
+/// derive their code from their parent like Kraken2 does (`R1`, `G1`, ...).
+/// Rows that already carry a Kraken code are left unchanged.
+#[derive(Debug, Default)]
+pub struct RankNameCoder {
+    /// (report depth, code) of the current row's ancestors.
+    ancestors: Vec<(usize, String)>,
+}
+
+impl RankNameCoder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether `rank` is a rank name rather than a Kraken code.
+    pub fn is_rank_name(rank: &str) -> bool {
+        rank.starts_with(|c: char| c.is_ascii_lowercase())
+    }
+
+    pub fn code(&mut self, depth: usize, taxid: u32, rank: &mut String) {
+        if !Self::is_rank_name(rank) {
+            return;
+        }
+        while self
+            .ancestors
+            .last()
+            .is_some_and(|(ancestor_depth, _)| *ancestor_depth >= depth)
+        {
+            self.ancestors.pop();
+        }
+        let code = match taxid {
+            0 => "U".to_string(),
+            1 => "R".to_string(),
+            _ if rank == "kingdom" => "K".to_string(),
+            _ => match code_for_rank_name(rank, domain_recoding()) {
+                Some(code) => code.to_string(),
+                None => self
+                    .ancestors
+                    .last()
+                    .map_or_else(|| "-".to_string(), |(_, parent)| derived_code(parent)),
+            },
+        };
+        self.ancestors.push((depth, code.clone()));
+        *rank = code;
+    }
+}
+
 /// Recodes report rows streamed in report (pre-)order, using each row's
 /// indentation depth to know when the domain's subtree ends.
 #[derive(Debug, Default)]
@@ -132,6 +209,45 @@ mod tests {
             (1, 10239, "Viruses", "D"),
         ];
         assert_eq!(fix_all(&rows), ["R", "R1", "D", "D1", "D"]);
+    }
+
+    #[test]
+    fn derives_codes_like_kraken() {
+        assert_eq!(derived_code("R"), "R1");
+        assert_eq!(derived_code("D1"), "D2");
+        assert_eq!(derived_code("S9"), "S10");
+        assert_eq!(derived_code("-"), "-1");
+    }
+
+    #[test]
+    fn codes_krakenuniq_rank_names() {
+        let rows = [
+            (0, 0, "no rank"),
+            (0, 1, "no rank"),
+            (1, 131567, "no rank"),
+            (2, 2, "superkingdom"),
+            (3, 1783272, "no rank"),
+            (4, 1239, "phylum"),
+            (5, 1280, "species"),
+            (6, 1000000001, "sequence"),
+            (2, 2759, "superkingdom"),
+            (3, 33208, "kingdom"),
+            (4, 6072, "no rank"),
+            (1, 10239, "superkingdom"),
+        ];
+        let mut coder = RankNameCoder::new();
+        let codes: Vec<String> = rows
+            .iter()
+            .map(|(depth, taxid, rank)| {
+                let mut rank = rank.to_string();
+                coder.code(*depth, *taxid, &mut rank);
+                rank
+            })
+            .collect();
+        assert_eq!(
+            codes,
+            ["U", "R", "R1", "D", "D1", "P", "S", "S1", "D", "K", "K1", "D"]
+        );
     }
 
     #[test]

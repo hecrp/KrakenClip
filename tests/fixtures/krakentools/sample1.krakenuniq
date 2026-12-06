@@ -1,0 +1,39 @@
+# KrakenUniq v1.0.4 DATE:2026-01-01T00:00:00Z DB:db DB_SIZE:1000 WD:/data
+# CL:krakenuniq --db db --report-file sample1.krakenuniq sample1.fastq
+
+%	reads	taxReads	kmers	dup	cov	taxID	rank	taxName
+14	21	21	651	1.02	NA	0	no rank	unclassified
+86	129	3	3999	1.02	0.0012	1	no rank	root
+77.33	116	1	3596	1.02	0.0012	131567	no rank	  cellular organisms
+66.67	100	4	3100	1.02	0.0012	2	superkingdom	    Bacteria
+47.33	71	1	2201	1.02	0.0012	1224	phylum	      Pseudomonadota
+46.67	70	3	2170	1.02	0.0012	1236	class	        Gammaproteobacteria
+44.67	67	0	2077	1.02	0.0012	91347	order	          Enterobacterales
+44.67	67	2	2077	1.02	0.0012	543	family	            Enterobacteriaceae
+30	45	5	1395	1.02	0.0012	561	genus	              Escherichia
+26.67	40	30	1240	1.02	0.0012	562	species	                Escherichia coli
+6.67	10	10	310	1.02	0.0012	83333	strain	                  Escherichia coli K-12
+13.33	20	0	620	1.02	0.0012	590	genus	              Salmonella
+13.33	20	20	620	1.02	0.0012	28901	species	                Salmonella enterica
+16.67	25	0	775	1.02	0.0012	1783272	clade	      Terrabacteria group
+16.67	25	0	775	1.02	0.0012	1239	phylum	        Bacillota
+16.67	25	0	775	1.02	0.0012	91061	class	          Bacilli
+16.67	25	0	775	1.02	0.0012	1385	order	            Bacillales
+16.67	25	0	775	1.02	0.0012	90964	family	              Staphylococcaceae
+16.67	25	0	775	1.02	0.0012	1279	genus	                Staphylococcus
+16.67	25	25	775	1.02	0.0012	1280	species	                  Staphylococcus aureus
+10	15	0	465	1.02	0.0012	2759	superkingdom	    Eukaryota
+10	15	0	465	1.02	0.0012	33154	clade	      Opisthokonta
+10	15	0	465	1.02	0.0012	33208	kingdom	        Metazoa
+10	15	0	465	1.02	0.0012	7711	phylum	          Chordata
+10	15	0	465	1.02	0.0012	40674	class	            Mammalia
+10	15	0	465	1.02	0.0012	9443	order	              Primates
+10	15	0	465	1.02	0.0012	9604	family	                Hominidae
+10	15	0	465	1.02	0.0012	9605	genus	                  Homo
+10	15	15	465	1.02	0.0012	9606	species	                    Homo sapiens
+6.67	10	0	310	1.02	0.0012	10239	superkingdom	  Viruses
+6.67	10	2	310	1.02	0.0012	2731341	clade	    Duplodnaviria
+5.33	8	0	248	1.02	0.0012	28883	order	      Caudovirales
+5.33	8	0	248	1.02	0.0012	10699	family	        Siphoviridae
+5.33	8	0	248	1.02	0.0012	186765	genus	          Lambdavirus
+5.33	8	8	248	1.02	0.0012	10710	species	            Escherichia virus Lambda

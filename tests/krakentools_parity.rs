@@ -355,6 +355,78 @@ fn reports_from_2025_taxonomy_get_their_domains_back() {
     );
 }
 
+// ------------------------------------------------------------------ KrakenUniq
+
+/// Lineage export of `sample1.krakenuniq`, the NCBI-taxonomy report in
+/// KrakenUniq's layout (taxID before a rank name, `#`/`%` header lines).
+fn krakenuniq_export(flags: &[&str]) -> String {
+    let out = Out::new("out.txt");
+    let mut arguments = vec![
+        "abundance-matrix",
+        "sample1.krakenuniq",
+        "--output",
+        out.arg(),
+    ];
+    arguments.extend_from_slice(flags);
+    krakenclip(&arguments);
+    out.read()
+}
+
+#[test]
+fn krakenuniq_mpa_matches_kreport2mpa() {
+    assert_same_text(
+        &krakenuniq_export(&["--format", "mpa"]),
+        &expected("mpa_krakenuniq.txt"),
+        "mpa_krakenuniq.txt",
+    );
+}
+
+#[test]
+fn krakenuniq_root_and_unclassified_are_read_as_in_kraken2_reports() {
+    // KrakenTools maps every KrakenUniq rank name it does not know (including
+    // `no rank` on root and unclassified) to `-`. It then lists root as an
+    // intermediate rank (`x__root|...`) and loses the unclassified reads in
+    // Krona. KrakenClip reads taxid 1 as `R` and taxid 0 as `U`, giving the
+    // same output as for the equivalent Kraken2 report.
+    let intermediate: Vec<String> = expected("mpa_krakenuniq_intermediate.txt")
+        .lines()
+        .filter(|line| !line.starts_with("x__root\t"))
+        .map(|line| line.replacen("x__root|", "", 1) + "\n")
+        .collect();
+    assert_same_text(
+        &krakenuniq_export(&["--format", "mpa", "--intermediate-ranks"]),
+        &intermediate.concat(),
+        "mpa_krakenuniq_intermediate.txt without x__root",
+    );
+    assert_same_text(
+        &krakenuniq_export(&["--format", "krona"]),
+        &format!("21\tUnclassified\n{}", expected("krona_krakenuniq.txt")),
+        "krona_krakenuniq.txt with the unclassified line",
+    );
+}
+
+#[test]
+fn krakenuniq_reports_combine_with_kraken2_reports() {
+    // combine_kreports.py fails on KrakenUniq reports with an unclassified
+    // line; KrakenClip combines them with the codes of a Kraken2 report.
+    let out = Out::new("combined.txt");
+    krakenclip(&[
+        "combine-kreports",
+        "sample1.krakenuniq",
+        "sample2.kreport",
+        "--output",
+        out.arg(),
+    ]);
+    let combined = out.read();
+    for row in [
+        "21\t21\t40\t40\tU\t0\tunclassified",
+        "129\t3\t100\t5\tR\t1\troot",
+        "100\t4\t44\t6\tD\t2\t    Bacteria",
+    ] {
+        assert!(combined.contains(row), "missing {row:?} in\n{combined}");
+    }
+}
+
 // --------------------------------------------------------------- filter_bracken
 
 #[test]

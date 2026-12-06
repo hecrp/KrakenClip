@@ -39,6 +39,27 @@ kt make_kreport.py -k sample1.kraken -t expected/make_ktaxonomy.txt -o expected/
 kt make_kreport.py -k sample1.kraken -t expected/make_ktaxonomy_2025.txt -o expected/make_kreport_ncbi_2025.kreport
 kt kreport2mpa.py -r expected/make_kreport_ncbi.kreport -o expected/mpa_ncbi.txt
 
+# The same report in KrakenUniq's 9-column layout (taxID before a rank name),
+# with KrakenUniq's comment and column-header lines.
+"$PYTHON" - <<'PY'
+ranks = {}
+for line in open("ncbi/nodes.dmp"):
+    fields = line.split("\t|\t")
+    ranks[fields[0]] = fields[2]
+with open("sample1.krakenuniq", "w") as out:
+    out.write("# KrakenUniq v1.0.4 DATE:2026-01-01T00:00:00Z DB:db DB_SIZE:1000 WD:/data\n")
+    out.write("# CL:krakenuniq --db db --report-file sample1.krakenuniq sample1.fastq\n\n")
+    out.write("%\treads\ttaxReads\tkmers\tdup\tcov\ttaxID\trank\ttaxName\n")
+    for line in open("expected/make_kreport_ncbi.kreport"):
+        pct, clade, direct, code, taxid, name = line.rstrip("\n").split("\t")
+        rank = "no rank" if taxid in ("0", "1") else ranks[taxid]
+        cov = "NA" if taxid == "0" else "0.0012"
+        out.write(f"{float(pct):.4g}\t{clade}\t{direct}\t{int(clade) * 31}\t1.02\t{cov}\t{taxid}\t{rank}\t{name}\n")
+PY
+kt kreport2mpa.py -r sample1.krakenuniq -o expected/mpa_krakenuniq.txt
+kt kreport2mpa.py -r sample1.krakenuniq -o expected/mpa_krakenuniq_intermediate.txt --intermediate-ranks
+kt kreport2krona.py -r sample1.krakenuniq -o expected/krona_krakenuniq.txt
+
 # kreport2mpa.py / combine_mpa.py
 kt kreport2mpa.py -r sample1.kreport -o expected/mpa_sample1.txt
 kt kreport2mpa.py -r sample1.kreport -o expected/mpa_sample1_header.txt --display-header

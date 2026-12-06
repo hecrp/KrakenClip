@@ -10,6 +10,7 @@ use std::io::{BufRead, Write};
 use memchr::memmem;
 
 use crate::io_util::{open_buf_reader, open_buf_writer};
+use crate::ranks::{code_for_rank_name, derived_code};
 
 const ROOT_TAXID: u32 = 1;
 const DMP_SEPARATOR: &[u8] = b"\t|\t";
@@ -31,23 +32,6 @@ pub struct KTaxonomySummary {
     pub taxa_written: usize,
     pub missing_leaves: usize,
     pub unlinked: usize,
-}
-
-/// Rank code for an NCBI rank name. `domain` (NCBI's name for
-/// `superkingdom` since 2025) maps to `D` unless `raw_ranks` is set, in which
-/// case the output matches make_ktaxonomy.py exactly.
-fn rank_code(rank: &[u8], raw_ranks: bool) -> Option<&'static str> {
-    Some(match rank {
-        b"superkingdom" => "D",
-        b"domain" if !raw_ranks => "D",
-        b"phylum" => "P",
-        b"class" => "C",
-        b"order" => "O",
-        b"family" => "F",
-        b"genus" => "G",
-        b"species" => "S",
-        _ => return None,
-    })
 }
 
 /// Split a `.dmp` line into its first `N` `\t|\t`-separated fields.
@@ -101,7 +85,9 @@ pub fn make_ktaxonomy(
             let code = if taxid == ROOT_TAXID {
                 Some("R")
             } else {
-                rank_code(rank, raw_ranks)
+                std::str::from_utf8(rank)
+                    .ok()
+                    .and_then(|rank| code_for_rank_name(rank, !raw_ranks))
             };
             Some((taxid, parse_taxid(parent)?, code))
         });
@@ -248,24 +234,9 @@ pub fn make_ktaxonomy(
     Ok(summary)
 }
 
-/// Code of an unranked child of a taxon coded `parent`.
-fn derived_code(parent: &str) -> String {
-    let mut chars = parent.chars();
-    let letter = chars.next().unwrap_or('R');
-    let depth: u32 = chars.as_str().parse().unwrap_or(0);
-    format!("{letter}{}", depth + 1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn derives_codes_like_make_ktaxonomy() {
-        assert_eq!(derived_code("R"), "R1");
-        assert_eq!(derived_code("D1"), "D2");
-        assert_eq!(derived_code("S9"), "S10");
-    }
 
     #[test]
     fn splits_dmp_fields() {
