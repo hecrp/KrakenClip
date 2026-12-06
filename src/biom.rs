@@ -2,7 +2,6 @@ use std::error::Error;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 
-use chrono::Local;
 use serde::ser::{SerializeTuple, Serializer};
 use serde::Serialize;
 
@@ -61,7 +60,7 @@ impl<'a> BiomTable<'a> {
         Self {
             rows: matrix.rows(),
             column_ids: matrix.sample_names(),
-            date: Local::now().to_rfc3339(),
+            date: local_rfc3339_now(),
             matrix_type,
         }
     }
@@ -96,6 +95,15 @@ impl<'a> BiomTable<'a> {
             table_type: "OTU table",
         }
     }
+}
+
+/// Current local time as RFC 3339 with the UTC offset, e.g.
+/// `2026-12-06T01:02:03.456789+01:00`.
+fn local_rfc3339_now() -> String {
+    let now = jiff::ZonedDateTime::now();
+    now.timestamp()
+        .display_with_offset(now.offset())
+        .to_string()
 }
 
 // Fields are declared in alphabetical order, the key order the output has

@@ -14,7 +14,6 @@ use crate::lineage::{self, LineageOptions};
 use crate::logkrk_parser;
 use crate::sequence_processor;
 use crate::taxon_query::{find_taxon_info, write_taxon_info};
-use chrono;
 use clap::{Args, Parser, Subcommand};
 use memory_stats::memory_stats;
 use rayon::prelude::*;
@@ -432,7 +431,7 @@ fn generate_statistics_file(
     writeln!(
         writer,
         "# Date: {}",
-        chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+        jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H:%M:%S")
     )?;
     writeln!(writer, "# Input file: {}", args.sequence)?;
     writeln!(writer, "# Kraken output: {}", args.log)?;
