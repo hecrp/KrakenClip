@@ -7,6 +7,11 @@ description = "High-performance toolkit for processing Kraken2 reports, logs, an
 license = "MIT"
 repository = "https://github.com/hecrp/krakenclip"
 
+[workspace]
+# The root package stays the `krakenclip` crate, so plain `cargo build/test`
+# at the root only builds it; `python` holds the PyO3 extension module.
+members = [".", "python"]
+
 [dependencies]
 # Command-line parsing
 clap = { version = "4.6", features = ["derive"] }
@@ -59,6 +64,13 @@ strip = true                 # Removes debug information
 debug = false                # No debug information
 incremental = false          # Disables incremental compilation to optimize size
 overflow-checks = true       # Keep arithmetic failures observable
+
+# Wheels only: the extension must unwind on panics so PyO3 can raise an
+# exception instead of aborting the interpreter. Profiles are workspace-wide,
+# so this lives here. Build with `maturin build --profile release-python`.
+[profile.release-python]
+inherits = "release"
+panic = "unwind"
 
 [lints.rust]
 unsafe_code = "forbid"

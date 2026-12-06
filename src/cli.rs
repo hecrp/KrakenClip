@@ -1,4 +1,6 @@
-use crate::abundance_matrix::{validate_taxonomic_level, AbundanceMatrix};
+use crate::abundance_matrix::{
+    build_matrix, load_sample_rows, sample_jobs, validate_taxonomic_level,
+};
 use crate::biom::{BiomMatrixType, BiomTable};
 use crate::bracken::{filter_bracken, parse_bracken_file, write_bracken_file};
 use crate::cami::{self, CamiOptions};
@@ -6,8 +8,8 @@ use crate::combine::{self, CombineOptions};
 use crate::confidence;
 use crate::diversity::{
     alpha_from_bracken, beta_matrix_with, default_sample_name, intern_categories,
-    load_category_counts_tsv, load_sample_counts_bracken, load_sample_counts_kreport,
-    write_beta_matrix_with_precision, AlphaMetric, BetaMetric,
+    load_category_counts_tsv, load_samples, write_beta_matrix_with_precision, AlphaMetric,
+    BetaMetric,
 };
 use crate::generate_test_data;
 use crate::io_util::{open_buf_writer, STDIO_PATH};
@@ -667,17 +669,9 @@ fn run_abundance_matrix(args: AbundanceMatrixArgs) -> Result<(), Box<dyn Error>>
     }
 
     let jobs = sample_jobs(&args.input);
-
-    let parsed: Result<Vec<_>, String> = jobs
-        .par_iter()
-        .map(|(file, sample_name)| {
-            eprintln!("Processing sample: {sample_name}");
-            let (report, _) = krk_parser::parse_kraken2_report(file)
-                .map_err(|error| format!("Error parsing Kraken2 report file '{file}': {error}"))?;
-            Ok((sample_name.clone(), report))
-        })
-        .collect();
-    let reports = parsed?;
+    for (_, sample_name) in &jobs {
+        eprintln!("Processing sample: {sample_name}");
+    }
 
     match args.format.as_str() {
         "tsv" | "biom" => {
@@ -691,12 +685,14 @@ fn run_abundance_matrix(args: AbundanceMatrixArgs) -> Result<(), Box<dyn Error>>
                     .into())
                 }
             };
-            let mut matrix = AbundanceMatrix::new(level);
-            matrix.set_force_include_unclassified(args.include_unclassified);
             let proportional = args.normalize || args.proportions || !args.absolute_counts;
-            for (sample_name, report) in &reports {
-                matrix.add_sample(report, sample_name, args.min_abundance, proportional);
-            }
+            let matrix = build_matrix(
+                &jobs,
+                level,
+                args.min_abundance,
+                proportional,
+                args.include_unclassified,
+            )?;
             if args.format == "tsv" {
                 matrix.write_matrix(&args.output)?;
                 eprintln!(
@@ -717,30 +713,6 @@ fn run_abundance_matrix(args: AbundanceMatrixArgs) -> Result<(), Box<dyn Error>>
     Ok(())
 }
 
-/// `(input path, sample name)` pairs: samples are named after the file stem
-/// (`sample_<n>` for stdin), with `_<n>` added to repeated names.
-fn sample_jobs(inputs: &[String]) -> Vec<(String, String)> {
-    let mut used_sample_names = HashSet::new();
-    inputs
-        .iter()
-        .enumerate()
-        .map(|(index, file)| {
-            let default_name = format!("sample_{}", index + 1);
-            let base_name = Path::new(file)
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .filter(|_| file != STDIO_PATH)
-                .unwrap_or(&default_name);
-            let sample_name = if used_sample_names.insert(base_name.to_string()) {
-                base_name.to_string()
-            } else {
-                format!("{base_name}_{}", index + 1)
-            };
-            (file.clone(), sample_name)
-        })
-        .collect()
-}
-
 /// Exports written from each report's rows under its sample name: CAMI
 /// profiles (one section per report, percentages of classified reads, of
 /// all reads with `--include-unclassified`) and long tables.
@@ -748,15 +720,7 @@ fn run_sample_rows_export(args: &AbundanceMatrixArgs) -> Result<(), Box<dyn Erro
     if args.format == "cami" && args.absolute_counts {
         return Err("CAMI profiles hold percentages; --absolute-counts does not apply".into());
     }
-    let parsed: Result<Vec<_>, String> = sample_jobs(&args.input)
-        .into_par_iter()
-        .map(|(file, sample_name)| {
-            let rows = krk_parser::collect_flat_taxons(&file, None)
-                .map_err(|error| format!("Error parsing Kraken2 report file '{file}': {error}"))?;
-            Ok((sample_name, rows))
-        })
-        .collect();
-    let samples = parsed?;
+    let samples = load_sample_rows(&sample_jobs(&args.input))?;
     if args.format == "long" {
         long_table::write_long_table(&samples, &args.output, args.level.as_deref())?;
         eprintln!("Long table successfully generated in: {}", args.output);
@@ -922,21 +886,12 @@ fn run_beta_diversity(args: BetaDiversityArgs) -> Result<(), Box<dyn Error>> {
         .collect();
 
     let samples: LoadResult<Vec<_>> = match args.input_type.as_str() {
-        "bracken" | "kreport" => {
-            let kreport = args.input_type == "kreport";
-            args.input
-                .par_iter()
-                .zip(&names)
-                .map(|(path, name)| {
-                    let level = args.level.as_deref();
-                    if kreport {
-                        load_sample_counts_kreport(path, name, level).map_err(send_error)
-                    } else {
-                        load_sample_counts_bracken(path, name, level).map_err(send_error)
-                    }
-                })
-                .collect()
-        }
+        "bracken" | "kreport" => load_samples(
+            &args.input,
+            &names,
+            args.input_type == "kreport",
+            args.level.as_deref(),
+        ),
         "tsv" => {
             let mut parts = args.cols.split(',');
             let category = parts

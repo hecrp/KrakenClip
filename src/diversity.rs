@@ -241,7 +241,7 @@ pub fn load_sample_counts_bracken(
     path: &str,
     sample_name: &str,
     level: Option<&str>,
-) -> Result<SampleCounts, Box<dyn Error>> {
+) -> Result<SampleCounts, Box<dyn Error + Send + Sync>> {
     let level = level_prefix(level);
     let records = parse_bracken_file(path)?;
     Ok(SampleCounts::new(
@@ -263,7 +263,7 @@ pub fn load_sample_counts_kreport(
     path: &str,
     sample_name: &str,
     level: Option<&str>,
-) -> Result<SampleCounts, Box<dyn Error>> {
+) -> Result<SampleCounts, Box<dyn Error + Send + Sync>> {
     let level = level_prefix(level);
     let mut counts = Vec::new();
     iter_flat_taxons(path, None, |row| {
@@ -272,6 +272,28 @@ pub fn load_sample_counts_kreport(
         }
     })?;
     Ok(SampleCounts::new(sample_name, counts))
+}
+
+/// Load the beta-diversity counts of every file in parallel, from Bracken
+/// tables or (`kreport`) Kraken reports, as `krakenclip beta-diversity`
+/// does. `names` holds one sample name per path.
+pub fn load_samples(
+    paths: &[String],
+    names: &[String],
+    kreport: bool,
+    level: Option<&str>,
+) -> Result<Vec<SampleCounts>, Box<dyn Error + Send + Sync>> {
+    paths
+        .par_iter()
+        .zip(names)
+        .map(|(path, name)| {
+            if kreport {
+                load_sample_counts_kreport(path, name, level)
+            } else {
+                load_sample_counts_bracken(path, name, level)
+            }
+        })
+        .collect()
 }
 
 /// Counts per category read from a generic TSV, keyed by the category text.
@@ -592,6 +614,22 @@ mod tests {
         assert_eq!(all.total, 100);
         let unset = load_sample_counts_kreport(path, "x", None).unwrap();
         assert_eq!(unset.counts, all.counts);
+    }
+
+    #[test]
+    fn load_samples_reads_every_file_and_reports_the_first_failure() {
+        let mut bracken = tempfile::NamedTempFile::new().unwrap();
+        std::io::Write::write_all(
+            &mut bracken,
+            b"name\ttaxonomy_id\ttaxonomy_lvl\tkraken_assigned_reads\tadded_reads\tnew_est_reads\tfraction_total_reads\nA\t3\tS\t5\t5\t10\t1.0\n",
+        )
+        .unwrap();
+        let path = bracken.path().to_str().unwrap().to_string();
+        let names = ["one".to_string(), "two".to_string()];
+        let loaded = load_samples(&[path.clone(), path.clone()], &names, false, Some("S")).unwrap();
+        assert_eq!(loaded[1].name, "two");
+        assert_eq!(loaded[0].counts(), [(3, 10)]);
+        assert!(load_samples(&[path, "/no/such".to_string()], &names, false, None).is_err());
     }
 
     #[test]

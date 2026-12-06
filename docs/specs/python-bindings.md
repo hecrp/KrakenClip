@@ -356,3 +356,51 @@ published). Keep `rustsec/audit-check` green with the new dependencies.
    publishing, which is out of scope here.
 2. Minimum Python version (proposed: 3.11).
 3. Whether phase 2 should return NumPy arrays or stay with lists.
+
+## 12. Implementation notes (phase 1)
+
+Status: phase 1 implemented; CI jobs added but not yet run on GitHub.
+
+Core changes in `krakenclip` (all behaviour-preserving, each with a Rust
+unit test):
+
+- `long_table::{LongRow, long_table_rows}`; `write_long_table` formats them.
+- `cami::write_cami_to` (any `Write`, so the profile can go to a buffer);
+  `write_cami` calls it.
+- `abundance_matrix::sample_jobs` (moved from the CLI, now public),
+  `load_sample_rows` (parallel report loading, I/O error kinds preserved) and
+  `build_matrix`; the CLI uses all three.
+- `diversity::load_samples` (parallel Bracken/kreport loading for beta
+  diversity); the sample loaders now return `Box<dyn Error + Send + Sync>`.
+- `krk_parser::parent_taxids` (parent of each report row from the depths),
+  shared by `read_report` and `long_table_rows`.
+
+Deviations and decisions:
+
+- `filter_report` is not bound: section 6 puts it in phase 2 (it is only
+  listed in 5.6).
+- `beta_diversity` takes the arguments of 5.3 as written; `tsv` input raises
+  `ValueError` ("not available yet", phase 2).
+- Error mapping (4.5): an `io::Error` with an OS error code maps by kind
+  (`FileNotFoundError`, `PermissionError`, else `OSError`); one without a code
+  (a corrupt or truncated gzip stream) is a malformed file and raises
+  `KrakenClipError`. `read_report` prefixes the path to I/O errors; the other
+  functions rely on the core's messages (the table functions name the failing
+  file).
+- `-` reads stdin / writes stdout through the process file descriptors where
+  the core supports it, not through `sys.stdin`/`sys.stdout`. Unlike the CLI,
+  the bindings do not reject several `-` arguments in one call.
+- The wheel profile is passed on the command line
+  (`maturin build --profile release-python`), not set in `pyproject.toml`, so
+  `maturin develop` stays a fast debug build.
+- `deny(unsafe_code)` works with PyO3 0.30 and is set in `python/src/lib.rs`.
+- The `Dockerfile` dependency-fetch layer now copies `python/Cargo.toml` and a
+  stub source, because the workspace member must exist for `cargo fetch`. The
+  image itself still builds only the root package. (Checked by emulating the
+  layer with `cargo fetch --locked`; no Docker daemon was available.)
+- The optional `cli` feature split (4.3) was not done.
+- Not run here: the CI jobs on GitHub, `rustsec/audit-check` and macOS/Windows
+  wheel builds. The Linux wheel built with `release-python` was installed in
+  a clean virtualenv and passed the whole pytest suite.
+- Open questions in section 11 remain open (nothing is published).
+

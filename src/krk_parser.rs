@@ -418,6 +418,25 @@ pub fn collect_flat_taxons(
     Ok(rows)
 }
 
+/// The parent's taxid of each report row, from the indentation depths and
+/// without building the hierarchy tree: the closest preceding row with a
+/// smaller depth, as in [`build_hierarchy_optimized`]. `None` for top-level
+/// rows (`unclassified` and the root).
+pub fn parent_taxids(rows: &[FlatTaxon]) -> Vec<Option<u32>> {
+    // (depth, taxid) of the rows still open, shallowest first.
+    let mut open: Vec<(usize, u32)> = Vec::with_capacity(32);
+    rows.iter()
+        .map(|row| {
+            while open.last().is_some_and(|&(depth, _)| depth >= row.depth) {
+                open.pop();
+            }
+            let parent = open.last().map(|&(_, taxid)| taxid);
+            open.push((row.depth, row.taxid));
+            parent
+        })
+        .collect()
+}
+
 pub fn write_json_report(report: &KrakenReport, output_path: &str) -> std::io::Result<()> {
     fn node_to_json(node: &TaxonEntry) -> serde_json::Value {
         let mut json = serde_json::json!({
@@ -465,6 +484,25 @@ mod tests {
         assert_eq!(entry.rank, "P");
         assert_eq!(entry.taxid, 123);
         assert_eq!(entry.name, "Bacteria");
+    }
+
+    #[test]
+    fn parent_taxids_follow_indentation() {
+        let row = |depth: usize, taxid: u32| FlatTaxon {
+            percentage: 0.0,
+            clade_reads: 0,
+            direct_reads: 0,
+            rank: "S".to_string(),
+            taxid,
+            name: String::new(),
+            depth,
+        };
+        let rows = [row(0, 0), row(0, 1), row(1, 2), row(2, 3), row(1, 4)];
+        assert_eq!(
+            parent_taxids(&rows),
+            [None, None, Some(1), Some(2), Some(1)]
+        );
+        assert!(parent_taxids(&[]).is_empty());
     }
 
     #[test]

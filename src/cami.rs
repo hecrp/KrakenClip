@@ -183,9 +183,19 @@ pub fn write_cami(
     output_file: &str,
     options: CamiOptions,
 ) -> std::io::Result<()> {
+    let mut writer = open_buf_writer(output_file)?;
+    write_cami_to(samples, &mut writer, options)?;
+    writer.finish()
+}
+
+/// [`write_cami`] into any writer (an in-memory buffer, for instance).
+pub fn write_cami_to<W: Write>(
+    samples: &[(String, Vec<FlatTaxon>)],
+    writer: &mut W,
+    options: CamiOptions,
+) -> std::io::Result<()> {
     let ranks: Vec<&str> = CAMI_RANKS.iter().map(|(_, rank)| *rank).collect();
     let ranks = ranks.join("|");
-    let mut writer = open_buf_writer(output_file)?;
     for (index, (name, rows)) in samples.iter().enumerate() {
         if index > 0 {
             writeln!(writer)?;
@@ -207,7 +217,7 @@ pub fn write_cami(
             )?;
         }
     }
-    writer.finish()
+    Ok(())
 }
 
 #[cfg(test)]
@@ -309,5 +319,20 @@ mod tests {
         assert_eq!(format_percentage(100.0), "100");
         assert_eq!(format_percentage(1.0 / 3.0), "0.333333");
         assert_eq!(format_percentage(1e-9), "0");
+    }
+
+    #[test]
+    fn in_memory_profile_equals_the_file() {
+        let samples = [("s1".to_string(), report()), ("s2".to_string(), report())];
+        let options = CamiOptions::default();
+        let mut buffer = Vec::new();
+        write_cami_to(&samples, &mut buffer, options).unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_str().unwrap();
+        write_cami(&samples, path, options).unwrap();
+        assert_eq!(buffer, std::fs::read(path).unwrap());
+        assert!(String::from_utf8(buffer)
+            .unwrap()
+            .starts_with("@SampleID:s1\n@Version:"));
     }
 }

@@ -1,10 +1,12 @@
-use crate::io_util::open_buf_writer;
-use std::collections::HashMap;
+use crate::io_util::{open_buf_writer, STDIO_PATH};
+use rayon::prelude::*;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::io::Write;
+use std::path::Path;
 use std::sync::OnceLock;
 
-use crate::krk_parser::KrakenReport;
+use crate::krk_parser::{self, FlatTaxon, KrakenReport};
 
 const TAXON_LEVELS: &[(&str, &str)] = &[
     ("D", "domain"),
@@ -232,6 +234,79 @@ impl AbundanceMatrix {
     }
 }
 
+/// `(input path, sample name)` pairs: samples are named after the file stem
+/// (`sample_<n>` for stdin), with `_<n>` added to repeated names.
+pub fn sample_jobs<S: AsRef<str>>(inputs: &[S]) -> Vec<(String, String)> {
+    let mut used_sample_names = HashSet::new();
+    inputs
+        .iter()
+        .enumerate()
+        .map(|(index, file)| {
+            let file = file.as_ref();
+            let default_name = format!("sample_{}", index + 1);
+            let base_name = Path::new(file)
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .filter(|_| file != STDIO_PATH)
+                .unwrap_or(&default_name);
+            let sample_name = if used_sample_names.insert(base_name.to_string()) {
+                base_name.to_string()
+            } else {
+                format!("{base_name}_{}", index + 1)
+            };
+            (file.to_string(), sample_name)
+        })
+        .collect()
+}
+
+/// Read the rows of the `(path, sample name)` reports in parallel, in order.
+/// A read error keeps its [`std::io::ErrorKind`] and names the failing file.
+pub fn load_sample_rows(
+    jobs: &[(String, String)],
+) -> std::io::Result<Vec<(String, Vec<FlatTaxon>)>> {
+    jobs.par_iter()
+        .map(|(file, sample_name)| {
+            let rows = krk_parser::collect_flat_taxons(file, None).map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!("Error parsing Kraken2 report file '{file}': {error}"),
+                )
+            })?;
+            Ok((sample_name.clone(), rows))
+        })
+        .collect()
+}
+
+/// Parse the `(path, sample name)` reports in parallel and build the matrix
+/// of their `level` taxa. A read error keeps its [`std::io::ErrorKind`] and
+/// names the failing file.
+pub fn build_matrix(
+    jobs: &[(String, String)],
+    level: &str,
+    min_abundance: f64,
+    proportional: bool,
+    include_unclassified: bool,
+) -> std::io::Result<AbundanceMatrix> {
+    let reports: std::io::Result<Vec<_>> = jobs
+        .par_iter()
+        .map(|(file, sample_name)| {
+            let (report, _) = krk_parser::parse_kraken2_report(file).map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!("Error parsing Kraken2 report file '{file}': {error}"),
+                )
+            })?;
+            Ok((sample_name, report))
+        })
+        .collect();
+    let mut matrix = AbundanceMatrix::new(level);
+    matrix.set_force_include_unclassified(include_unclassified);
+    for (sample_name, report) in &reports? {
+        matrix.add_sample(report, sample_name, min_abundance, proportional);
+    }
+    Ok(matrix)
+}
+
 fn abundance_value(reads: u64, total_reads: f64, proportional: bool) -> f64 {
     if proportional {
         if total_reads > 0.0 {
@@ -288,6 +363,52 @@ mod tests {
             unclassified: None,
             index,
         }
+    }
+
+    #[test]
+    fn sample_jobs_name_samples_like_the_cli() {
+        let jobs = sample_jobs(&["a/report.kreport", "b/report.kreport", "-", "c/x.txt.gz"]);
+        let names: Vec<&str> = jobs.iter().map(|(_, name)| name.as_str()).collect();
+        assert_eq!(names, ["report", "report_2", "sample_3", "x.txt"]);
+        assert_eq!(jobs[1].0, "b/report.kreport");
+    }
+
+    #[test]
+    fn load_sample_rows_keeps_order_and_error_kinds() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        std::io::Write::write_all(&mut file, b"100.00\t5\t5\tR\t1\troot\n").unwrap();
+        let path = file.path().to_str().unwrap().to_string();
+        let jobs = [(path.clone(), "b".to_string()), (path, "a".to_string())];
+        let samples = load_sample_rows(&jobs).unwrap();
+        assert_eq!(samples[0].0, "b");
+        assert_eq!(samples[1].1[0].taxid, 1);
+        let missing = [("/no/such/report".to_string(), "x".to_string())];
+        let error = load_sample_rows(&missing).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn build_matrix_reads_reports_and_keeps_error_kinds() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        std::io::Write::write_all(
+            &mut file,
+            b"10.00\t10\t10\tU\t0\tunclassified\n90.00\t90\t0\tR\t1\troot\n90.00\t90\t90\tS\t3\t  A\n",
+        )
+        .unwrap();
+        let path = file.path().to_str().unwrap().to_string();
+        let matrix = build_matrix(&[(path, "x".to_string())], "S", 0.0, true, true).unwrap();
+        assert_eq!(matrix.sample_names(), ["x"]);
+        let rows: Vec<_> = matrix
+            .rows()
+            .iter()
+            .map(|row| (row.name.as_str(), row.values[0]))
+            .collect();
+        assert_eq!(rows, [("Unclassified", 10.0), ("A", 90.0)]);
+
+        let jobs = [("/no/such/report".to_string(), "y".to_string())];
+        let error = build_matrix(&jobs, "S", 0.0, true, false).err().unwrap();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        assert!(error.to_string().contains("/no/such/report"));
     }
 
     #[test]

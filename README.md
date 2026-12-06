@@ -325,6 +325,45 @@ cargo run --example basic_usage -- tests/fixtures/report_a.txt
 
 Public modules include `krk_parser`, `lineage`, `long_table`, `cami`, `bracken`, `diversity`, `combine`, `confidence`, `ktaxonomy`, `ktaxonomy_builder`, `ranks`, `kreport_builder`, `logkrk_parser`, `report_filter`, `sequence_processor`, `abundance_matrix`, and `biom`.
 
+## Python
+
+The `python/` directory holds the `krakenclip` Python package: the same Rust code, called in-process (PyO3, one abi3 wheel per platform for Python 3.11+). It is not published to PyPI yet; build it from source:
+
+```bash
+pip install maturin
+maturin develop --release --manifest-path python/Cargo.toml   # into the active virtualenv
+maturin build --profile release-python --manifest-path python/Cargo.toml   # a wheel, in target/wheels
+```
+
+Wheels use the `release-python` profile (`panic = "unwind"`, so a Rust panic raises an exception instead of aborting the interpreter); `[profile.release]` and the CLI are unchanged.
+
+```python
+import krakenclip as kc
+
+# Reports as tables (pandas is optional: pip install krakenclip[pandas])
+df = kc.long_table_df(["a.kreport", "b.kreport"], level="S")   # tidy rows per sample and taxon
+matrix = kc.abundance_matrix_df(["a.kreport", "b.kreport"])    # taxa x samples, percentages
+
+# Diversity
+kc.alpha_diversity_bracken("a.bracken", metric="shannon")
+samples, distances = kc.beta_diversity(["a.bracken", "b.bracken"], metric="aitchison")
+
+# Re-call Kraken2 output at a new confidence, offline
+kc.reclassify("sample.kraken", "db.ktaxonomy", "sample_c0.5.kraken", confidence=0.5)
+```
+
+Without pandas, `long_table`, `abundance_matrix`, `cami_profile`, `read_report`, `alpha_diversity` and `beta_diversity` return plain Python objects (column-oriented dicts, lists, `str`); `pandas.DataFrame(kc.long_table(paths))` also works. Paths may be `str` or `pathlib.Path`; calls release the GIL while Rust works, so they can run from several threads. Missing files raise `FileNotFoundError`, bad arguments `ValueError`, and malformed input `krakenclip.KrakenClipError` (a `ValueError`).
+
+`kc.set_raw_ranks(True)` is the Python equivalent of `--raw-ranks` (see [Rank codes](#rank-codes-ncbi-2025-domains-and-kraken2-213)). It is process-wide, so do not toggle it while other threads are calling the module.
+
+Run the Python tests (they use the repository fixtures and, for the parity checks, the CLI built with `cargo build`):
+
+```bash
+pip install maturin pytest pandas
+maturin develop --manifest-path python/Cargo.toml
+pytest python/tests
+```
+
 ## Compatibility with KrakenTools
 
 Implemented from public behavior of KrakenTools (not by copying GPL code) and checked against real KrakenTools outputs: `tests/krakentools_parity.rs` compares KrakenClip with reference files produced by KrakenTools on the fixtures in `tests/fixtures/krakentools/`.
@@ -349,6 +388,8 @@ cargo test --locked
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo bench --locked --no-run
 ```
+
+The Python bindings are tested separately (see [Python](#python)).
 
 Fixtures under `tests/fixtures/` cover reports, logs, FASTA/FASTQ, Bracken, and condensed taxonomy.
 
