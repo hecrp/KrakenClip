@@ -840,3 +840,37 @@ fn alpha_diversity_stdout_is_only_the_value() {
     assert_eq!(stdout.lines().count(), 1, "{stdout:?}");
     stdout.trim().parse::<f64>().unwrap();
 }
+
+#[test]
+fn analyze_exits_quietly_when_stdout_is_closed() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
+    // A subtree far larger than a pipe buffer, so writes continue after the
+    // reader has gone (`krakenclip analyze ... | head -1`).
+    let directory = tempdir().unwrap();
+    let mut report = String::from("100.00\t50000\t0\tR\t1\troot\n");
+    for taxid in 2..50_002 {
+        report.push_str(&format!(
+            "0.00\t1\t1\tS\t{taxid}\t  Species number {taxid}\n"
+        ));
+    }
+    let path = write_file(directory.path(), "wide.kreport", &report);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_krakenclip"))
+        .args(["analyze", path.to_str().unwrap(), "--tax-id", "1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut first = String::new();
+    stdout.read_line(&mut first).unwrap();
+    assert!(first.contains("Taxon Information"), "{first}");
+    drop(stdout);
+
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{:?}: {stderr}", output.status);
+    assert!(stderr.is_empty(), "{stderr}");
+}

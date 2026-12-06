@@ -13,7 +13,7 @@ use crate::krk_parser;
 use crate::lineage::{self, LineageOptions};
 use crate::logkrk_parser;
 use crate::sequence_processor;
-use crate::taxon_query::{find_taxon_info, print_taxon_info};
+use crate::taxon_query::{find_taxon_info, write_taxon_info};
 use chrono;
 use clap::{Args, Parser, Subcommand};
 use memory_stats::memory_stats;
@@ -231,9 +231,20 @@ pub fn run_cli() {
         Commands::GenerateTestData(args) => run_generate_test_data(args),
     };
     if let Err(e) = result {
+        if is_broken_pipe(e.as_ref()) {
+            // The reader went away (e.g. `| head`): stop quietly, like other
+            // Unix tools, instead of reporting an error.
+            std::process::exit(0);
+        }
         eprintln!("Error: {}", e);
         std::process::exit(1);
     }
+}
+
+fn is_broken_pipe(error: &(dyn Error + 'static)) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|error| error.kind() == std::io::ErrorKind::BrokenPipe)
 }
 
 fn run_analyze(args: AnalyzeArgs) -> Result<(), Box<dyn Error>> {
@@ -241,27 +252,34 @@ fn run_analyze(args: AnalyzeArgs) -> Result<(), Box<dyn Error>> {
     let start_time = Instant::now();
     let (report, parse_time) = krk_parser::parse_kraken2_report(&args.report)
         .map_err(|e| format!("Error parsing Kraken2 report file '{}': {}", args.report, e))?;
+    // Buffered, locked stdout: the subtree can be long, and write errors
+    // (a closed pipe) must come back as errors, not `println!` panics.
+    let stdout = std::io::stdout();
+    let mut out = BufWriter::new(stdout.lock());
     if let Some(taxon_id) = args.taxon_id {
         match find_taxon_info(&report.root, taxon_id as u64) {
-            Some(taxon_info) => print_taxon_info(&taxon_info),
-            None => println!("Taxon with ID {} not found", taxon_id),
+            Some(taxon_info) => write_taxon_info(&mut out, &taxon_info)?,
+            None => writeln!(out, "Taxon with ID {} not found", taxon_id)?,
         }
     }
     if let Some(json_output) = args.json {
         krk_parser::write_json_report(&report, &json_output)
             .map_err(|e| format!("Error writing JSON report '{}': {}", json_output, e))?;
-        println!("JSON report written to {}", json_output);
+        writeln!(out, "JSON report written to {}", json_output)?;
     }
     let after_memory = memory_stats().map(|s| s.physical_mem).unwrap_or(0);
-    println!(
+    writeln!(
+        out,
         "Total time: {:.6} seconds",
         start_time.elapsed().as_secs_f64()
-    );
-    println!("File parsing time: {:.6} seconds", parse_time);
-    println!(
+    )?;
+    writeln!(out, "File parsing time: {:.6} seconds", parse_time)?;
+    writeln!(
+        out,
         "Memory usage: {} bytes",
         after_memory.saturating_sub(before_memory)
-    );
+    )?;
+    out.flush()?;
     Ok(())
 }
 
