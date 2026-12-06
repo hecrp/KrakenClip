@@ -15,6 +15,7 @@ pub mod ktaxonomy;
 pub mod ktaxonomy_builder;
 pub mod lineage;
 pub mod logkrk_parser;
+pub mod long_table;
 pub mod ranks;
 pub mod read_ids;
 pub mod report_filter;

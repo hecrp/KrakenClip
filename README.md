@@ -19,7 +19,7 @@ KrakenClip implements functionality inspired by [KrakenTools](https://github.com
 - **Fast report parsing** with indexed taxonomy and flat streaming iterators; Kraken2 (6/8 columns) and KrakenUniq reports
 - **Sequence extraction** from FASTA/FASTQ, including gzip, paired-end, and `--max`
 - **Hierarchical MPA/Krona exports** with lineage paths compatible with KrakenTools semantics
-- **Multi-sample abundance matrices** in TSV and BIOM (sparse/dense), and **CAMI profiles** for OPAL benchmarking
+- **Multi-sample abundance matrices** in TSV and BIOM (sparse/dense), long (tidy) tables for R/pandas, and **CAMI profiles** for OPAL benchmarking
 - **Parallel report combination** (`combine-kreports`) with per-sample columns or aggregated output
 - **Bracken filtering** and **alpha/beta diversity** (Shannon, Berger–Parker, Simpson, Fisher, richness, Pielou, Chao1; Bray–Curtis, Jaccard, Aitchison)
 - **`make-kreport`** from classification logs + condensed taxonomy, and **`make-ktaxonomy`** to build that taxonomy
@@ -96,7 +96,7 @@ krakenclip make-kreport \
 Commands:
   analyze             Analyzes a Kraken2 report
   extract             Extracts sequences based on Kraken2 results
-  abundance-matrix    Generates abundance matrices / BIOM / MPA / Krona / CAMI
+  abundance-matrix    Abundance matrices / BIOM / MPA / Krona / CAMI / long tables
   combine-kreports    Combines multiple Kraken2 reports into one
   filter-bracken      Filters Bracken abundance tables
   filter-kreport      Drops taxa with weak k-mer evidence or found in controls
@@ -142,10 +142,11 @@ Supports gzip inputs/outputs, paired-end (`--sequence2/--output2`), hierarchy (`
 
 | Format | Behavior |
 |--------|----------|
-| `tsv` | Taxon × sample matrix at a selected rank (`--level`) |
+| `tsv` | Taxon × sample matrix at a selected rank (`--level`, default `S`) |
 | `biom` | BIOM 1.0.0 JSON; sparse by default (`--biom-matrix-type`) |
 | `mpa` | `kreport2mpa.py` output (`d__Bacteria\|p__Proteobacteria\|...`); several reports are merged like `combine_mpa.py` |
 | `krona` | `kreport2krona.py` output (`k__Bacteria\tp__...`, direct reads; single report) |
+| `long` | Long (tidy) table: one row per sample and taxon, with parent taxid, rank, name, clade/direct reads and percentage of all reads (all ranks, or one with `--level`) |
 | `cami` | [CAMI Bioboxes profile](https://github.com/bioboxes/rfc/tree/master/data-format) 0.10.0, the input of [OPAL](https://github.com/CAMI-challenge/OPAL); one section per report |
 
 MPA/Krona options: `--intermediate-ranks`, `--percentages`, `--keep-spaces`, `--display-header`.
@@ -322,7 +323,7 @@ Benchmarks cover report parsing, extract, abundance/BIOM, MPA/Krona lineage expo
 cargo run --example basic_usage -- tests/fixtures/report_a.txt
 ```
 
-Public modules include `krk_parser`, `lineage`, `cami`, `bracken`, `diversity`, `combine`, `confidence`, `ktaxonomy`, `ktaxonomy_builder`, `ranks`, `kreport_builder`, `logkrk_parser`, `report_filter`, `sequence_processor`, `abundance_matrix`, and `biom`.
+Public modules include `krk_parser`, `lineage`, `long_table`, `cami`, `bracken`, `diversity`, `combine`, `confidence`, `ktaxonomy`, `ktaxonomy_builder`, `ranks`, `kreport_builder`, `logkrk_parser`, `report_filter`, `sequence_processor`, `abundance_matrix`, and `biom`.
 
 ## Compatibility with KrakenTools
 

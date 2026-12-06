@@ -1498,3 +1498,48 @@ fn abundance_matrix_writes_cami_profiles() {
     ]);
     assert!(!result.status.success());
 }
+
+#[test]
+fn abundance_matrix_writes_long_tables() {
+    let report = fs::read(fixture("kraken2/report.kreport")).unwrap();
+    let long = |flags: &[&str]| {
+        let mut arguments = vec!["abundance-matrix", "-", "--format", "long", "-o", "-"];
+        arguments.extend_from_slice(flags);
+        let output = run_with_stdin(&arguments, &report);
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let table = long(&[]);
+    let mut lines = table.lines();
+    assert_eq!(
+        lines.next(),
+        Some("sample\ttaxid\tparent_taxid\trank\tname\tclade_reads\tdirect_reads\tpercentage")
+    );
+    let rows: Vec<Vec<&str>> = lines.map(|line| line.split('\t').collect()).collect();
+    // Every report row, under the stdin sample name, with its parent.
+    let report_rows = String::from_utf8_lossy(&report).lines().count();
+    assert_eq!(rows.len(), report_rows);
+    assert!(rows
+        .iter()
+        .all(|row| row.len() == 8 && row[0] == "sample_1"));
+    let ecoli = rows.iter().find(|row| row[1] == "562").unwrap();
+    assert_eq!(ecoli[2..7], ["561", "S", "Escherichia coli", "115", "72"]);
+    let top: f64 = rows
+        .iter()
+        .filter(|row| row[2].is_empty())
+        .map(|row| row[7].parse::<f64>().unwrap())
+        .sum();
+    assert!((top - 100.0).abs() < 1e-4, "{top}");
+
+    // --level keeps one rank; the matrix still defaults to species.
+    let genera = long(&["--level", "G"]);
+    assert!(genera
+        .lines()
+        .skip(1)
+        .all(|line| line.split('\t').nth(3) == Some("G")));
+    assert_eq!(genera.lines().count(), 6);
+    let matrix = run_with_stdin(&["abundance-matrix", "-", "-o", "-"], &report);
+    assert!(String::from_utf8(matrix.stdout)
+        .unwrap()
+        .contains("Escherichia coli"));
+}

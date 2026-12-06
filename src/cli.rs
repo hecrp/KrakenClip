@@ -16,6 +16,7 @@ use crate::krk_parser;
 use crate::ktaxonomy_builder;
 use crate::lineage::{self, LineageOptions};
 use crate::logkrk_parser;
+use crate::long_table;
 use crate::report_filter;
 use crate::sequence_processor;
 use crate::taxon_query::{find_taxon_info, write_taxon_info};
@@ -111,13 +112,16 @@ struct AbundanceMatrixArgs {
     input: Vec<String>,
     #[arg(short, long)]
     output: String,
-    /// Output format: tsv, biom, mpa, krona or cami (CAMI/OPAL profile)
+    /// Output format: tsv, biom, mpa, krona, cami (CAMI/OPAL profile) or
+    /// long (one row per sample and taxon)
     #[arg(long, default_value = "tsv")]
     format: String,
     #[arg(long = "biom-matrix-type", default_value = "sparse")]
     biom_matrix_type: String,
-    #[arg(long, default_value = "S")]
-    level: String,
+    /// Rank code of the matrix rows (tsv/biom, default S); restricts the
+    /// long table to one rank
+    #[arg(long)]
+    level: Option<String>,
     #[arg(long = "min-abundance", default_value = "0.0")]
     min_abundance: f64,
     #[arg(long, conflicts_with = "absolute_counts")]
@@ -628,20 +632,20 @@ fn generate_statistics_file(
 
 fn run_abundance_matrix(args: AbundanceMatrixArgs) -> Result<(), Box<dyn Error>> {
     check_single_stdio(args.input.iter().map(String::as_str), "input")?;
-    if !validate_taxonomic_level(&args.level) {
+    let level = args.level.as_deref().unwrap_or("S");
+    if !validate_taxonomic_level(level) {
         return Err(format!(
-            "The taxonomic level '{}' is not valid. Use D/K, P, C, O, F, G or S.",
-            args.level
+            "The taxonomic level '{level}' is not valid. Use D/K, P, C, O, F, G or S."
         )
         .into());
     }
     if args.min_abundance < 0.0 {
         return Err("Minimum abundance cannot be negative".into());
     }
-    let supported = ["tsv", "biom", "mpa", "krona", "cami"];
+    let supported = ["tsv", "biom", "mpa", "krona", "cami", "long"];
     if !supported.contains(&args.format.as_str()) {
         return Err(format!(
-            "Unsupported output format '{}'. Use 'tsv', 'biom', 'mpa', 'krona' or 'cami'.",
+            "Unsupported output format '{}'. Use 'tsv', 'biom', 'mpa', 'krona', 'cami' or 'long'.",
             args.format
         )
         .into());
@@ -658,8 +662,8 @@ fn run_abundance_matrix(args: AbundanceMatrixArgs) -> Result<(), Box<dyn Error>>
         return run_lineage_export(&args, lineage_options);
     }
 
-    if args.format == "cami" {
-        return run_cami_export(&args);
+    if matches!(args.format.as_str(), "cami" | "long") {
+        return run_sample_rows_export(&args);
     }
 
     let jobs = sample_jobs(&args.input);
@@ -687,7 +691,7 @@ fn run_abundance_matrix(args: AbundanceMatrixArgs) -> Result<(), Box<dyn Error>>
                     .into())
                 }
             };
-            let mut matrix = AbundanceMatrix::new(&args.level);
+            let mut matrix = AbundanceMatrix::new(level);
             matrix.set_force_include_unclassified(args.include_unclassified);
             let proportional = args.normalize || args.proportions || !args.absolute_counts;
             for (sample_name, report) in &reports {
@@ -737,10 +741,11 @@ fn sample_jobs(inputs: &[String]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// CAMI profiles: one section per report, percentages of classified reads
-/// (of all reads with `--include-unclassified`).
-fn run_cami_export(args: &AbundanceMatrixArgs) -> Result<(), Box<dyn Error>> {
-    if args.absolute_counts {
+/// Exports written from each report's rows under its sample name: CAMI
+/// profiles (one section per report, percentages of classified reads, of
+/// all reads with `--include-unclassified`) and long tables.
+fn run_sample_rows_export(args: &AbundanceMatrixArgs) -> Result<(), Box<dyn Error>> {
+    if args.format == "cami" && args.absolute_counts {
         return Err("CAMI profiles hold percentages; --absolute-counts does not apply".into());
     }
     let parsed: Result<Vec<_>, String> = sample_jobs(&args.input)
@@ -752,6 +757,11 @@ fn run_cami_export(args: &AbundanceMatrixArgs) -> Result<(), Box<dyn Error>> {
         })
         .collect();
     let samples = parsed?;
+    if args.format == "long" {
+        long_table::write_long_table(&samples, &args.output, args.level.as_deref())?;
+        eprintln!("Long table successfully generated in: {}", args.output);
+        return Ok(());
+    }
     let options = CamiOptions {
         include_unclassified: args.include_unclassified,
         min_percentage: args.min_abundance,

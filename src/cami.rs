@@ -83,7 +83,7 @@ pub fn sample_id(name: &str) -> String {
 }
 
 /// Percentages with at most six decimals, without trailing zeros.
-fn format_percentage(value: f64) -> String {
+pub(crate) fn format_percentage(value: f64) -> String {
     let text = format!("{value:.6}");
     let text = text.trim_end_matches('0');
     text.strip_suffix('.').unwrap_or(text).to_string()
