@@ -1,4 +1,4 @@
-use foldhash::fast::RandomState;
+use crate::hash::{FastMap, FastSet};
 use memchr::memchr;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
@@ -43,11 +43,6 @@ impl From<std::str::Utf8Error> for KrakenParseError {
 }
 
 type KrakenResult<T> = Result<T, KrakenParseError>;
-
-/// Per-line lookups use foldhash: these keys are small integers from local
-/// files, so SipHash's DoS resistance only costs time here.
-type FastSet<T> = HashSet<T, RandomState>;
-type FastMap<K, V> = HashMap<K, V, RandomState>;
 
 /// Lightweight parse that only collects matching read IDs.
 pub fn parse_kraken_output(
@@ -164,7 +159,7 @@ fn parse_read_length(field: &[u8]) -> u64 {
 }
 
 /// Plain decimal digits only, like `str::parse::<u64>` without a sign.
-fn parse_u64(bytes: &[u8]) -> Option<u64> {
+pub(crate) fn parse_u64(bytes: &[u8]) -> Option<u64> {
     if bytes.is_empty() {
         return None;
     }

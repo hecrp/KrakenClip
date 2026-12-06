@@ -3,12 +3,13 @@
 //! (`seqid2taxid.map`) and write the `taxid | parent | rank | level | name`
 //! file read by `make-kreport`.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::error::Error;
 use std::io::{BufRead, Write};
 
 use memchr::memmem;
 
+use crate::hash::{FastMap, FastSet};
 use crate::io_util::{open_buf_reader, open_buf_writer};
 use crate::ranks::{code_for_rank_name, derived_code};
 
@@ -71,7 +72,10 @@ pub fn make_ktaxonomy(
 ) -> Result<KTaxonomySummary, Box<dyn Error>> {
     let mut summary = KTaxonomySummary::default();
     let mut nodes: Vec<Node> = Vec::new();
-    let mut index: HashMap<u32, usize> = HashMap::new();
+    // Size the index from nodes.dmp (~2.7 million taxa, about 100 bytes
+    // per line in NCBI's dump) to avoid rehashing it as it grows.
+    let mut index: FastMap<u32, usize> = FastMap::default();
+    index.reserve(std::fs::metadata(nodes_path).map_or(0, |meta| meta.len() / 100) as usize);
     // Nodes listed before their parent are linked after the whole file is
     // read, in file order, as make_ktaxonomy.py does.
     let mut deferred: Vec<usize> = Vec::new();
@@ -125,7 +129,7 @@ pub fn make_ktaxonomy(
 
     // Leaves: the taxids the database's sequences are assigned to.
     let mut leaves: Vec<usize> = Vec::new();
-    let mut seen_leaves: HashSet<u32> = HashSet::new();
+    let mut seen_leaves: FastSet<u32> = FastSet::default();
     let mut reader = open_buf_reader(seqid2taxid_path)?;
     while reader.read_until(b'\n', &mut line)? != 0 {
         let text = trim_line(&line);
@@ -185,7 +189,7 @@ pub fn make_ktaxonomy(
         .get(&ROOT_TAXID)
         .ok_or_else(|| format!("root (taxid 1) not found in '{nodes_path}'"))?;
     let mut writer = open_buf_writer(output_path)?;
-    let mut codes: HashMap<usize, String> = HashMap::new();
+    let mut codes: FastMap<usize, String> = FastMap::default();
     codes.insert(root, "R".to_string());
     let mut printed = vec![false; nodes.len()];
     let mut queue = VecDeque::from([(root, 0_usize)]);

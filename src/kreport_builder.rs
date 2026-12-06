@@ -1,9 +1,11 @@
 use crate::io_util::open_buf_writer;
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::error::Error;
+use std::hash::BuildHasher;
 use std::io::Write;
 
+use crate::hash::{FastMap, FastSet};
 use crate::ktaxonomy::KTaxonomy;
 use crate::logkrk_parser::aggregate_taxid_counts;
 
@@ -43,15 +45,15 @@ pub fn make_kreport(
 /// Write a Kraken report for direct read counts per taxid (taxid 0 is
 /// unclassified), in `make_kreport.py` layout. `source` names the counts'
 /// origin in warnings.
-pub fn write_kreport(
+pub fn write_kreport<S: BuildHasher>(
     taxonomy: KTaxonomy,
-    direct_counts: &HashMap<u32, u64>,
+    direct_counts: &HashMap<u32, u64, S>,
     source: &str,
     output_path: &str,
 ) -> Result<(), Box<dyn Error>> {
     let root_id = find_root(&taxonomy);
 
-    let mut nodes: HashMap<u32, ReportNode> = taxonomy
+    let mut nodes: FastMap<u32, ReportNode> = taxonomy
         .nodes
         .into_iter()
         .map(|(taxid, node)| {
@@ -190,12 +192,12 @@ fn preview(taxids: &[u32]) -> String {
 }
 
 /// Fill `clade_reads` for the subtree under `start` (iterative post-order).
-fn propagate_clade(start: u32, nodes: &mut HashMap<u32, ReportNode>) {
+fn propagate_clade(start: u32, nodes: &mut FastMap<u32, ReportNode>) {
     if !nodes.contains_key(&start) {
         return;
     }
     let mut order = Vec::new();
-    let mut visited = HashSet::new();
+    let mut visited = FastSet::default();
     let mut stack = vec![start];
     while let Some(taxid) = stack.pop() {
         if !visited.insert(taxid) {
@@ -224,10 +226,10 @@ fn propagate_clade(start: u32, nodes: &mut HashMap<u32, ReportNode>) {
 fn write_preorder(
     writer: &mut impl Write,
     start: u32,
-    nodes: &HashMap<u32, ReportNode>,
+    nodes: &FastMap<u32, ReportNode>,
     total_reads: u64,
 ) -> Result<(), Box<dyn Error>> {
-    let mut visited = HashSet::new();
+    let mut visited = FastSet::default();
     let mut stack = vec![start];
     while let Some(taxid) = stack.pop() {
         let Some(node) = nodes.get(&taxid) else {

@@ -1092,6 +1092,18 @@ fn reclassify_matches_kraken2_at_every_confidence() {
 }
 
 #[test]
+fn reclassify_keeps_read_order_across_batches() {
+    // 200 000 reads span two pipelined batches of 131 072 lines.
+    let directory = tempdir().unwrap();
+    let taxonomy = kraken2_taxonomy(directory.path());
+    let repeat = |name: &str| fs::read(kraken2_fixture(name)).unwrap().repeat(1000);
+    let log = directory.path().join("big.kraken");
+    fs::write(&log, repeat("single_c0.kraken")).unwrap();
+    let actual = reclassify(&log, &taxonomy, "0.35", &[]);
+    assert!(actual == repeat("single_c0.35.kraken"));
+}
+
+#[test]
 fn reclassify_writes_report_and_scores() {
     let directory = tempdir().unwrap();
     let taxonomy = kraken2_taxonomy(directory.path());

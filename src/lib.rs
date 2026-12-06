@@ -7,6 +7,7 @@ pub mod combine;
 pub mod confidence;
 pub mod diversity;
 pub mod generate_test_data;
+pub(crate) mod hash;
 pub mod io_util;
 pub mod kreport_builder;
 pub mod krk_parser;

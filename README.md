@@ -304,7 +304,7 @@ cargo bench --bench parsing_benchmark -- --quick
 cargo bench --bench pipeline_benchmark -- --quick
 ```
 
-Benchmarks cover report parsing, extract, abundance/BIOM, MPA/Krona lineage export, Bracken filter/alpha, beta diversity, combine-kreports, and make-kreport.
+Benchmarks cover report parsing, extract, abundance/BIOM, MPA/Krona lineage export, Bracken filter/alpha, beta diversity, combine-kreports, make-kreport, and reclassify.
 
 ## Library usage
 

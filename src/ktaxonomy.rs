@@ -1,8 +1,11 @@
-use std::collections::HashMap;
 use std::error::Error;
 use std::io::BufRead;
 
+use memchr::memmem;
+
+use crate::hash::FastMap;
 use crate::io_util::open_buf_reader;
+use crate::logkrk_parser::parse_u64;
 use crate::ranks::{misranked_domain, recoded_below_domain};
 use crate::tabular::parse_u32_field;
 
@@ -19,7 +22,33 @@ pub struct KTaxonomyNode {
 
 #[derive(Debug, Default)]
 pub struct KTaxonomy {
-    pub nodes: HashMap<u32, KTaxonomyNode>,
+    pub nodes: FastMap<u32, KTaxonomyNode>,
+}
+
+const PIPE_SEPARATOR: &[u8] = b"\t|\t";
+
+/// The first five fields of a taxonomy line, split on `\t|\t` (or on tabs
+/// when the line has none); the name ends at the next separator.
+fn taxonomy_fields(text: &[u8]) -> Option<[&[u8]; 5]> {
+    let separator: &[u8] = if memmem::find(text, PIPE_SEPARATOR).is_some() {
+        PIPE_SEPARATOR
+    } else {
+        b"\t"
+    };
+    let finder = memmem::Finder::new(separator);
+    let mut fields = [&text[..0]; 5];
+    let mut rest = text;
+    for (index, field) in fields.iter_mut().enumerate() {
+        match finder.find(rest) {
+            Some(end) => {
+                *field = &rest[..end];
+                rest = &rest[end + separator.len()..];
+            }
+            None if index == 4 => *field = rest,
+            None => return None,
+        }
+    }
+    Some(fields)
 }
 
 impl KTaxonomy {
@@ -42,21 +71,22 @@ impl KTaxonomy {
                 continue;
             }
 
-            let text = String::from_utf8_lossy(&line).trim().to_string();
-            let parts: Vec<String> = if text.contains("\t|\t") {
-                text.split("\t|\t").map(|part| part.to_string()).collect()
-            } else {
-                text.split('\t').map(|part| part.to_string()).collect()
-            };
-            if parts.len() < 5 {
+            let Some([taxid, parent, rank, level, name]) = taxonomy_fields(line.trim_ascii())
+            else {
                 continue;
-            }
-
-            let taxid = parts[0].parse::<u32>()?;
-            let parent = parts[1].parse::<u32>().unwrap_or(taxid);
-            let rank = parts[2].clone();
-            let level = parts[3].parse::<usize>().unwrap_or(0);
-            let name = parts[4].clone();
+            };
+            let number =
+                |field: &[u8]| parse_u64(field).and_then(|value| u32::try_from(value).ok());
+            let taxid = number(taxid).ok_or_else(|| {
+                format!(
+                    "invalid taxid '{}' in taxonomy '{path}'",
+                    String::from_utf8_lossy(taxid)
+                )
+            })?;
+            let parent = number(parent).unwrap_or(taxid);
+            let level = parse_u64(level).map_or(0, |level| level as usize);
+            let rank = String::from_utf8_lossy(rank).into_owned();
+            let name = String::from_utf8_lossy(name).into_owned();
             order.push((taxid, parent));
             taxonomy.nodes.insert(
                 taxid,
@@ -128,6 +158,26 @@ pub fn parse_taxid_field(bytes: &[u8]) -> Option<u32> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn splits_both_taxonomy_layouts() {
+        let fields = |line: &[u8]| taxonomy_fields(line).map(|fields| fields.map(<[u8]>::to_vec));
+        let expected = Some([
+            b"562".to_vec(),
+            b"561".to_vec(),
+            b"S".to_vec(),
+            b"7".to_vec(),
+            b"E. coli".to_vec(),
+        ]);
+        assert_eq!(fields(b"562\t|\t561\t|\tS\t|\t7\t|\tE. coli"), expected);
+        assert_eq!(fields(b"562\t561\tS\t7\tE. coli"), expected);
+        // The name ends at the next separator; four fields are not enough.
+        assert_eq!(
+            fields(b"562\t|\t561\t|\tS\t|\t7\t|\tE. coli\t|\tx"),
+            expected
+        );
+        assert_eq!(fields(b"562\t|\t561\t|\tS\t|\t7"), None);
+    }
     use tempfile::NamedTempFile;
 
     #[test]

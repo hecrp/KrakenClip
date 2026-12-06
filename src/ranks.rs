@@ -98,8 +98,11 @@ pub fn derived_code(parent: &str) -> String {
 ///   (see [`DomainRankFixer`]).
 #[derive(Debug, Default)]
 pub struct RankNormalizer {
-    /// (report depth, code before domain recoding) of the row's ancestors.
+    /// (report depth, code before domain recoding) of the row's ancestors:
+    /// the first `len` entries; the rest are spare buffers, so rows are
+    /// normalized without allocating.
     ancestors: Vec<(usize, String)>,
+    len: usize,
     domains: Option<DomainRankFixer>,
 }
 
@@ -112,6 +115,7 @@ impl RankNormalizer {
     pub fn new() -> Self {
         Self {
             ancestors: Vec::new(),
+            len: 0,
             domains: domain_recoding().then(DomainRankFixer::new),
         }
     }
@@ -122,35 +126,44 @@ impl RankNormalizer {
     }
 
     pub fn normalize(&mut self, depth: usize, taxid: u32, name: &str, rank: &mut String) {
-        while self
-            .ancestors
-            .last()
-            .is_some_and(|(ancestor_depth, _)| *ancestor_depth >= depth)
-        {
-            self.ancestors.pop();
+        while self.len > 0 && self.ancestors[self.len - 1].0 >= depth {
+            self.len -= 1;
         }
-        let parent = self.ancestors.last().map(|(_, code)| code.as_str());
+        let parent = self
+            .len
+            .checked_sub(1)
+            .map(|last| self.ancestors[last].1.as_str());
         if Self::is_rank_name(rank) {
-            *rank = match taxid {
-                0 => "U".to_string(),
-                1 => "R".to_string(),
-                _ if rank == "kingdom" => "K".to_string(),
-                _ => match code_for_rank_name(rank, domain_recoding()) {
-                    Some(code) => code.to_string(),
-                    None => parent.map_or_else(|| "-".to_string(), derived_code),
-                },
+            let code = match taxid {
+                0 => Some("U"),
+                1 => Some("R"),
+                _ if rank == "kingdom" => Some("K"),
+                _ => code_for_rank_name(rank, domain_recoding()),
             };
+            match code {
+                Some(code) => {
+                    rank.clear();
+                    rank.push_str(code);
+                }
+                None => *rank = parent.map_or_else(|| "-".to_string(), derived_code),
+            }
         } else if rank.is_empty() {
             if SUPERKINGDOM_TAXIDS.contains(&taxid) || SUPERKINGDOM_NAMES.contains(&name) {
-                *rank = "D".to_string();
+                rank.push('D');
             }
         } else if rank.bytes().all(|byte| byte.is_ascii_digit()) {
             if let Some(parent) = parent {
                 let letters = parent.trim_end_matches(|c: char| c.is_ascii_digit());
-                *rank = format!("{letters}{rank}");
+                rank.insert_str(0, letters);
             }
         }
-        self.ancestors.push((depth, rank.clone()));
+        if self.len == self.ancestors.len() {
+            self.ancestors.push((depth, String::new()));
+        }
+        let slot = &mut self.ancestors[self.len];
+        slot.0 = depth;
+        slot.1.clone_from(rank);
+        self.len += 1;
         if let Some(domains) = self.domains.as_mut() {
             domains.fix(depth, taxid, name, rank);
         }
@@ -182,7 +195,8 @@ impl DomainRankFixer {
             self.domain = None;
         }
         if let Some(original) = misranked_domain(rank, taxid, name) {
-            *rank = "D".to_string();
+            rank.clear();
+            rank.push('D');
             self.domain = Some((depth, original));
         }
     }

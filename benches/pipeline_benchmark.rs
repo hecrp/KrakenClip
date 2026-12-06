@@ -11,6 +11,7 @@ use krakenclip::abundance_matrix::AbundanceMatrix;
 use krakenclip::biom::{BiomMatrixType, BiomTable};
 use krakenclip::bracken::{filter_bracken, parse_bracken_file};
 use krakenclip::combine::{combine_kreports, CombineOptions};
+use krakenclip::confidence::{reclassify, ReclassifyOptions};
 use krakenclip::diversity::{
     alpha_from_bracken, beta_matrix, load_sample_counts_bracken, AlphaMetric,
 };
@@ -219,6 +220,110 @@ fn benchmark_new_features(c: &mut Criterion) {
     });
 }
 
+/// A taxonomy shaped like NCBI's lineages (20 unranked levels above 4
+/// levels of 10 children, ~11k taxa) and Kraken2 output whose hit lists
+/// spread over a lineage, its relatives, unmapped and ambiguous k-mers.
+fn write_reclassify_inputs(directory: &std::path::Path, reads: usize) -> (PathBuf, PathBuf) {
+    let mut taxonomy = String::from("1\t|\t1\t|\tR\t|\t0\t|\troot\n");
+    let mut parent = 1_u32;
+    for taxid in 2..=21_u32 {
+        taxonomy.push_str(&format!(
+            "{taxid}\t|\t{parent}\t|\tR{}\t|\t{}\t|\tlevel {taxid}\n",
+            taxid - 1,
+            taxid - 1
+        ));
+        parent = taxid;
+    }
+    let mut level: Vec<u32> = vec![parent];
+    let mut next = 22_u32;
+    let mut parents = std::collections::HashMap::new();
+    for depth in 21..25 {
+        let mut children = Vec::new();
+        for &parent in &level {
+            for _ in 0..10 {
+                taxonomy.push_str(&format!(
+                    "{next}\t|\t{parent}\t|\tS\t|\t{depth}\t|\ttaxon {next}\n"
+                ));
+                parents.insert(next, parent);
+                children.push(next);
+                next += 1;
+            }
+        }
+        level = children;
+    }
+    let taxonomy_path = directory.join("reclassify.ktaxonomy");
+    fs::write(&taxonomy_path, taxonomy).unwrap();
+
+    // Linear congruential generator: the same input on every run.
+    let mut state = BENCH_SEED;
+    let mut random = |bound: u32| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((state >> 33) % u64::from(bound)) as u32
+    };
+    let mut log = String::new();
+    for read in 0..reads {
+        let leaf = level[random(level.len() as u32) as usize];
+        let mut tokens = Vec::new();
+        for _ in 0..8 + random(8) {
+            let taxid = match random(10) {
+                0 => 0,
+                1 => {
+                    tokens.push(format!("A:{}", 1 + random(5)));
+                    continue;
+                }
+                2..=5 => leaf,
+                6 | 7 => parents[&leaf],
+                8 => level[random(level.len() as u32) as usize],
+                _ => 2 + random(20),
+            };
+            tokens.push(format!("{taxid}:{}", 1 + random(20)));
+        }
+        log.push_str(&format!(
+            "C\tread{read}\t{leaf}\t150\t{}\n",
+            tokens.join(" ")
+        ));
+    }
+    let log_path = directory.join("reclassify.kraken");
+    fs::write(&log_path, log).unwrap();
+    (log_path, taxonomy_path)
+}
+
+fn benchmark_reclassify(c: &mut Criterion) {
+    let directory = tempdir().unwrap();
+    let (log, taxonomy) = write_reclassify_inputs(directory.path(), 200_000);
+    let output = directory.path().join("reclassified.kraken");
+    let options = ReclassifyOptions {
+        confidence: 0.5,
+        report: None,
+        scores: None,
+    };
+    let check = reclassify(
+        log.to_str().unwrap(),
+        taxonomy.to_str().unwrap(),
+        output.to_str().unwrap(),
+        &options,
+    )
+    .unwrap();
+    assert_eq!(
+        (check.reads, check.malformed, check.unknown_taxa),
+        (200_000, 0, 0)
+    );
+    assert!(check.changed > 0 && check.classified_after > 0);
+    c.bench_function("reclassify 200k reads at confidence 0.5", |b| {
+        b.iter(|| {
+            reclassify(
+                black_box(log.to_str().unwrap()),
+                black_box(taxonomy.to_str().unwrap()),
+                black_box(output.to_str().unwrap()),
+                &options,
+            )
+            .unwrap()
+        })
+    });
+}
+
 fn benchmark_gzip_helper(c: &mut Criterion) {
     let directory = tempdir().unwrap();
     let path = directory.path().join("tiny.fastq.gz");
@@ -251,6 +356,7 @@ criterion_group!(
     benchmark_log_and_extract,
     benchmark_abundance_and_biom,
     benchmark_new_features,
+    benchmark_reclassify,
     benchmark_gzip_helper
 );
 criterion_main!(benches);
