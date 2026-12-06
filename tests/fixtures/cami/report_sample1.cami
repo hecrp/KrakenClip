@@ -1,0 +1,68 @@
+@SampleID:report
+@Version:0.10.0
+@Ranks:superkingdom|phylum|class|order|family|genus|species
+
+@@TAXID	RANK	TAXPATH	TAXPATHSN	PERCENTAGE
+2	superkingdom	2	Bacteria	58.497317
+2157	superkingdom	2157	Archaea	13.774597
+2759	superkingdom	2759	Eukaryota	10.554562
+10239	superkingdom	10239	Viruses	16.100179
+1224	phylum	2|1224	Bacteria|Pseudomonadota	43.470483
+1239	phylum	2|1239	Bacteria|Bacillota	15.026834
+28890	phylum	2157|28890	Archaea|Methanobacteriota	13.774597
+7711	phylum	2759|7711	Eukaryota|Chordata	10.554562
+1236	class	2|1224|1236	Bacteria|Pseudomonadota|Gammaproteobacteria	43.470483
+91061	class	2|1239|91061	Bacteria|Bacillota|Bacilli	15.026834
+40674	class	2759|7711|40674	Eukaryota|Chordata|Mammalia	10.554562
+91347	order	2|1224|1236|91347	Bacteria|Pseudomonadota|Gammaproteobacteria|Enterobacterales	43.470483
+1385	order	2|1239|91061|1385	Bacteria|Bacillota|Bacilli|Bacillales	15.026834
+9443	order	2759|7711|40674|9443	Eukaryota|Chordata|Mammalia|Primates	10.554562
+28883	order	10239|||28883	Viruses|||Caudovirales	16.100179
+543	family	2|1224|1236|91347|543	Bacteria|Pseudomonadota|Gammaproteobacteria|Enterobacterales|Enterobacteriaceae	43.470483
+90964	family	2|1239|91061|1385|90964	Bacteria|Bacillota|Bacilli|Bacillales|Staphylococcaceae	15.026834
+9604	family	2759|7711|40674|9443|9604	Eukaryota|Chordata|Mammalia|Primates|Hominidae	10.554562
+10699	family	10239|||28883|10699	Viruses|||Caudovirales|Siphoviridae	16.100179
+561	genus	2|1224|1236|91347|543|561	Bacteria|Pseudomonadota|Gammaproteobacteria|Enterobacterales|Enterobacteriaceae|Escherichia	20.572451
+590	genus	2|1224|1236|91347|543|590	Bacteria|Pseudomonadota|Gammaproteobacteria|Enterobacterales|Enterobacteriaceae|Salmonella	11.270125
+1279	genus	2|1239|91061|1385|90964|1279	Bacteria|Bacillota|Bacilli|Bacillales|Staphylococcaceae|Staphylococcus	15.026834
+9605	genus	2759|7711|40674|9443|9604|9605	Eukaryota|Chordata|Mammalia|Primates|Hominidae|Homo	10.554562
+186765	genus	10239|||28883|10699|186765	Viruses|||Caudovirales|Siphoviridae|Lambdavirus	16.100179
+562	species	2|1224|1236|91347|543|561|562	Bacteria|Pseudomonadota|Gammaproteobacteria|Enterobacterales|Enterobacteriaceae|Escherichia|Escherichia coli	20.572451
+28901	species	2|1224|1236|91347|543|590|28901	Bacteria|Pseudomonadota|Gammaproteobacteria|Enterobacterales|Enterobacteriaceae|Salmonella|Salmonella enterica	11.270125
+1280	species	2|1239|91061|1385|90964|1279|1280	Bacteria|Bacillota|Bacilli|Bacillales|Staphylococcaceae|Staphylococcus|Staphylococcus aureus	15.026834
+2242	species	2157|28890|||||2242	Archaea|Methanobacteriota|||||Halobacterium salinarum	13.774597
+9606	species	2759|7711|40674|9443|9604|9605|9606	Eukaryota|Chordata|Mammalia|Primates|Hominidae|Homo|Homo sapiens	10.554562
+10710	species	10239|||28883|10699|186765|10710	Viruses|||Caudovirales|Siphoviridae|Lambdavirus|Escherichia virus Lambda	16.100179
+
+@SampleID:sample1
+@Version:0.10.0
+@Ranks:superkingdom|phylum|class|order|family|genus|species
+
+@@TAXID	RANK	TAXPATH	TAXPATHSN	PERCENTAGE
+2	superkingdom	2	Bacteria	77.51938
+2759	superkingdom	2759	Eukaryota	11.627907
+10239	superkingdom	10239	Viruses	7.751938
+1224	phylum	2|1224	Bacteria|Pseudomonadota	55.03876
+1239	phylum	2|1239	Bacteria|Bacillota	19.379845
+7711	phylum	2759|7711	Eukaryota|Chordata	11.627907
+1236	class	2|1224|1236	Bacteria|Pseudomonadota|Gammaproteobacteria	54.263566
+91061	class	2|1239|91061	Bacteria|Bacillota|Bacilli	19.379845
+40674	class	2759|7711|40674	Eukaryota|Chordata|Mammalia	11.627907
+91347	order	2|1224|1236|91347	Bacteria|Pseudomonadota|Gammaproteobacteria|Enterobacterales	51.937984
+1385	order	2|1239|91061|1385	Bacteria|Bacillota|Bacilli|Bacillales	19.379845
+9443	order	2759|7711|40674|9443	Eukaryota|Chordata|Mammalia|Primates	11.627907
+28883	order	10239|||28883	Viruses|||Caudovirales	6.20155
+543	family	2|1224|1236|91347|543	Bacteria|Pseudomonadota|Gammaproteobacteria|Enterobacterales|Enterobacteriaceae	51.937984
+90964	family	2|1239|91061|1385|90964	Bacteria|Bacillota|Bacilli|Bacillales|Staphylococcaceae	19.379845
+9604	family	2759|7711|40674|9443|9604	Eukaryota|Chordata|Mammalia|Primates|Hominidae	11.627907
+10699	family	10239|||28883|10699	Viruses|||Caudovirales|Siphoviridae	6.20155
+561	genus	2|1224|1236|91347|543|561	Bacteria|Pseudomonadota|Gammaproteobacteria|Enterobacterales|Enterobacteriaceae|Escherichia	34.883721
+590	genus	2|1224|1236|91347|543|590	Bacteria|Pseudomonadota|Gammaproteobacteria|Enterobacterales|Enterobacteriaceae|Salmonella	15.503876
+1279	genus	2|1239|91061|1385|90964|1279	Bacteria|Bacillota|Bacilli|Bacillales|Staphylococcaceae|Staphylococcus	19.379845
+9605	genus	2759|7711|40674|9443|9604|9605	Eukaryota|Chordata|Mammalia|Primates|Hominidae|Homo	11.627907
+186765	genus	10239|||28883|10699|186765	Viruses|||Caudovirales|Siphoviridae|Lambdavirus	6.20155
+562	species	2|1224|1236|91347|543|561|562	Bacteria|Pseudomonadota|Gammaproteobacteria|Enterobacterales|Enterobacteriaceae|Escherichia|Escherichia coli	31.007752
+28901	species	2|1224|1236|91347|543|590|28901	Bacteria|Pseudomonadota|Gammaproteobacteria|Enterobacterales|Enterobacteriaceae|Salmonella|Salmonella enterica	15.503876
+1280	species	2|1239|91061|1385|90964|1279|1280	Bacteria|Bacillota|Bacilli|Bacillales|Staphylococcaceae|Staphylococcus|Staphylococcus aureus	19.379845
+9606	species	2759|7711|40674|9443|9604|9605|9606	Eukaryota|Chordata|Mammalia|Primates|Hominidae|Homo|Homo sapiens	11.627907
+10710	species	10239|||28883|10699|186765|10710	Viruses|||Caudovirales|Siphoviridae|Lambdavirus|Escherichia virus Lambda	6.20155

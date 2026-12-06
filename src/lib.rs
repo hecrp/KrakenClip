@@ -1,6 +1,7 @@
 pub mod abundance_matrix;
 pub mod biom;
 pub mod bracken;
+pub mod cami;
 pub mod cli;
 pub mod combine;
 pub mod confidence;

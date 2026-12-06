@@ -1344,3 +1344,72 @@ fn diversity_metrics_match_scikit_bio() {
     ]);
     assert!(!output.status.success());
 }
+
+#[test]
+fn abundance_matrix_writes_cami_profiles() {
+    // Expected output: a Kraken2 2.1.3 report and a KrakenUniq report; the
+    // file loads in OPAL 1.0.14, which scores it against itself with zero
+    // L1 and UniFrac error.
+    let directory = tempdir().unwrap();
+    let output = directory.path().join("profile.cami");
+    let result = run(&[
+        "abundance-matrix",
+        fixture("kraken2/report.kreport").to_str().unwrap(),
+        fixture("krakentools/sample1.krakenuniq").to_str().unwrap(),
+        "--format",
+        "cami",
+        "-o",
+        output.to_str().unwrap(),
+    ]);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        fs::read_to_string(&output).unwrap(),
+        fs::read_to_string(fixture("cami/report_sample1.cami")).unwrap()
+    );
+
+    // Percentages of all reads: each rank sums to at most the classified
+    // share; stdin samples are named sample_<n>.
+    let report = fs::read(fixture("kraken2/report.kreport")).unwrap();
+    let result = run_with_stdin(
+        &[
+            "abundance-matrix",
+            "-",
+            "--format",
+            "cami",
+            "--include-unclassified",
+            "--min-abundance",
+            "15",
+            "-o",
+            "-",
+        ],
+        &report,
+    );
+    assert!(result.status.success(), "{result:?}");
+    let text = String::from_utf8(result.stdout).unwrap();
+    assert!(
+        text.starts_with("@SampleID:sample_1\n@Version:0.10.0\n"),
+        "{text}"
+    );
+    let rows: Vec<Vec<&str>> = text
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('@'))
+        .map(|line| line.split('\t').collect())
+        .collect();
+    assert!(!rows.is_empty());
+    for row in &rows {
+        let percentage: f64 = row[4].parse().unwrap();
+        assert!((15.0..100.0).contains(&percentage), "{row:?}");
+        assert_eq!(row[2].rsplit('|').next(), Some(row[0]));
+    }
+
+    let result = run(&[
+        "abundance-matrix",
+        fixture("kraken2/report.kreport").to_str().unwrap(),
+        "--format",
+        "cami",
+        "--absolute-counts",
+        "-o",
+        output.to_str().unwrap(),
+    ]);
+    assert!(!result.status.success());
+}

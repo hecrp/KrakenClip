@@ -1,6 +1,7 @@
 use crate::abundance_matrix::{validate_taxonomic_level, AbundanceMatrix};
 use crate::biom::{BiomMatrixType, BiomTable};
 use crate::bracken::{filter_bracken, parse_bracken_file, write_bracken_file};
+use crate::cami::{self, CamiOptions};
 use crate::combine::{self, CombineOptions};
 use crate::confidence;
 use crate::diversity::{
@@ -110,6 +111,7 @@ struct AbundanceMatrixArgs {
     input: Vec<String>,
     #[arg(short, long)]
     output: String,
+    /// Output format: tsv, biom, mpa, krona or cami (CAMI/OPAL profile)
     #[arg(long, default_value = "tsv")]
     format: String,
     #[arg(long = "biom-matrix-type", default_value = "sparse")]
@@ -629,10 +631,10 @@ fn run_abundance_matrix(args: AbundanceMatrixArgs) -> Result<(), Box<dyn Error>>
     if args.min_abundance < 0.0 {
         return Err("Minimum abundance cannot be negative".into());
     }
-    let supported = ["tsv", "biom", "mpa", "krona"];
+    let supported = ["tsv", "biom", "mpa", "krona", "cami"];
     if !supported.contains(&args.format.as_str()) {
         return Err(format!(
-            "Unsupported output format '{}'. Use 'tsv', 'biom', 'mpa', or 'krona'.",
+            "Unsupported output format '{}'. Use 'tsv', 'biom', 'mpa', 'krona' or 'cami'.",
             args.format
         )
         .into());
@@ -649,25 +651,11 @@ fn run_abundance_matrix(args: AbundanceMatrixArgs) -> Result<(), Box<dyn Error>>
         return run_lineage_export(&args, lineage_options);
     }
 
-    let mut used_sample_names = HashSet::new();
-    let jobs: Vec<(String, String)> = args
-        .input
-        .iter()
-        .enumerate()
-        .map(|(index, file)| {
-            let default_name = format!("sample_{}", index + 1);
-            let base_name = Path::new(file)
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .unwrap_or(&default_name);
-            let sample_name = if used_sample_names.insert(base_name.to_string()) {
-                base_name.to_string()
-            } else {
-                format!("{base_name}_{}", index + 1)
-            };
-            (file.clone(), sample_name)
-        })
-        .collect();
+    if args.format == "cami" {
+        return run_cami_export(&args);
+    }
+
+    let jobs = sample_jobs(&args.input);
 
     let parsed: Result<Vec<_>, String> = jobs
         .par_iter()
@@ -715,6 +703,54 @@ fn run_abundance_matrix(args: AbundanceMatrixArgs) -> Result<(), Box<dyn Error>>
         }
         _ => unreachable!(),
     }
+    Ok(())
+}
+
+/// `(input path, sample name)` pairs: samples are named after the file stem
+/// (`sample_<n>` for stdin), with `_<n>` added to repeated names.
+fn sample_jobs(inputs: &[String]) -> Vec<(String, String)> {
+    let mut used_sample_names = HashSet::new();
+    inputs
+        .iter()
+        .enumerate()
+        .map(|(index, file)| {
+            let default_name = format!("sample_{}", index + 1);
+            let base_name = Path::new(file)
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .filter(|_| file != STDIO_PATH)
+                .unwrap_or(&default_name);
+            let sample_name = if used_sample_names.insert(base_name.to_string()) {
+                base_name.to_string()
+            } else {
+                format!("{base_name}_{}", index + 1)
+            };
+            (file.clone(), sample_name)
+        })
+        .collect()
+}
+
+/// CAMI profiles: one section per report, percentages of classified reads
+/// (of all reads with `--include-unclassified`).
+fn run_cami_export(args: &AbundanceMatrixArgs) -> Result<(), Box<dyn Error>> {
+    if args.absolute_counts {
+        return Err("CAMI profiles hold percentages; --absolute-counts does not apply".into());
+    }
+    let parsed: Result<Vec<_>, String> = sample_jobs(&args.input)
+        .into_par_iter()
+        .map(|(file, sample_name)| {
+            let rows = krk_parser::collect_flat_taxons(&file, None)
+                .map_err(|error| format!("Error parsing Kraken2 report file '{file}': {error}"))?;
+            Ok((sample_name, rows))
+        })
+        .collect();
+    let samples = parsed?;
+    let options = CamiOptions {
+        include_unclassified: args.include_unclassified,
+        min_percentage: args.min_abundance,
+    };
+    cami::write_cami(&samples, &args.output, options)?;
+    eprintln!("CAMI profile successfully generated in: {}", args.output);
     Ok(())
 }
 
