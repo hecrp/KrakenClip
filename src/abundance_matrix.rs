@@ -212,6 +212,22 @@ impl AbundanceMatrix {
         })
     }
 
+    /// The sample names and rows of [`sample_names`](Self::sample_names) and
+    /// [`rows`](Self::rows), moved out instead of copied.
+    pub fn into_parts(self) -> (Vec<String>, Vec<MatrixRow>) {
+        // Fill the caches, then take them.
+        self.rows();
+        let Self {
+            cached_sample_names,
+            cached_rows,
+            ..
+        } = self;
+        (
+            cached_sample_names.into_inner().unwrap_or_default(),
+            cached_rows.into_inner().unwrap_or_default(),
+        )
+    }
+
     pub fn write_matrix(&self, output_file: &str) -> AbundanceResult<()> {
         let mut writer = open_buf_writer(output_file)?;
 
@@ -409,6 +425,25 @@ mod tests {
         let error = build_matrix(&jobs, "S", 0.0, true, false).err().unwrap();
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
         assert!(error.to_string().contains("/no/such/report"));
+    }
+
+    #[test]
+    fn into_parts_equals_the_borrowed_views() {
+        let mut matrix = AbundanceMatrix::new("S");
+        matrix.add_sample(
+            &report(&[(3, "alpha", 5), (4, "beta", 1)]),
+            "zeta",
+            0.0,
+            false,
+        );
+        matrix.add_sample(&report(&[(4, "beta", 2)]), "beta", 0.0, false);
+        let expected = (matrix.sample_names().to_vec(), matrix.rows().to_vec());
+        assert_eq!(matrix.into_parts(), expected);
+        // Without any sample the parts are empty, not a panic.
+        assert_eq!(
+            AbundanceMatrix::new("S").into_parts(),
+            (Vec::new(), Vec::new())
+        );
     }
 
     #[test]
