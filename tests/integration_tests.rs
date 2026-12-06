@@ -1016,3 +1016,148 @@ fn combine_kreports_reads_one_report_from_stdin() {
     assert_eq!(piped.lines().count(), expected.lines().count());
     assert_eq!(piped.lines().last(), expected.lines().last());
 }
+
+/// Kraken2 outputs of `tests/kraken2/generate_expected.sh`: the same reads
+/// classified at several `--confidence` thresholds.
+fn kraken2_fixture(name: &str) -> PathBuf {
+    fixture("kraken2").join(name)
+}
+
+/// The database's taxonomy, built from its NCBI dump and seqid2taxid.map.
+fn kraken2_taxonomy(directory: &Path) -> PathBuf {
+    let taxonomy = directory.join("db.ktaxonomy");
+    let ncbi = fixture("krakentools").join("ncbi");
+    let output = run(&[
+        "make-ktaxonomy",
+        "--nodes",
+        ncbi.join("nodes.dmp").to_str().unwrap(),
+        "--names",
+        ncbi.join("names.dmp").to_str().unwrap(),
+        "--seqid2taxid",
+        kraken2_fixture("seqid2taxid.map").to_str().unwrap(),
+        "-o",
+        taxonomy.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    taxonomy
+}
+
+fn reclassify(log: &Path, taxonomy: &Path, confidence: &str, extra: &[&str]) -> Vec<u8> {
+    let mut arguments = vec![
+        "reclassify",
+        "-k",
+        log.to_str().unwrap(),
+        "-t",
+        taxonomy.to_str().unwrap(),
+        "-c",
+        confidence,
+        "-o",
+        "-",
+    ];
+    arguments.extend_from_slice(extra);
+    let output = run(&arguments);
+    assert!(output.status.success(), "{output:?}");
+    output.stdout
+}
+
+#[test]
+fn reclassify_matches_kraken2_at_every_confidence() {
+    let directory = tempdir().unwrap();
+    let taxonomy = kraken2_taxonomy(directory.path());
+    let cases = [
+        ("single", &["0.1", "0.35", "0.8"][..]),
+        ("paired", &["0.2", "0.5", "1"][..]),
+        // --use-names and the default --minimum-hit-groups.
+        ("names", &["0.3"][..]),
+    ];
+    for (mode, thresholds) in cases {
+        let base = kraken2_fixture(&format!("{mode}_c0.kraken"));
+        for confidence in thresholds {
+            let expected =
+                fs::read(kraken2_fixture(&format!("{mode}_c{confidence}.kraken"))).unwrap();
+            let actual = reclassify(&base, &taxonomy, confidence, &[]);
+            assert!(
+                actual == expected,
+                "{mode} at {confidence} differs from kraken2:\n{}",
+                String::from_utf8_lossy(&actual)
+            );
+        }
+    }
+    // Thresholds chain: output at 0.2 re-called at 0.5 is Kraken2's 0.5 run.
+    let at_02 = kraken2_fixture("paired_c0.2.kraken");
+    assert_eq!(
+        reclassify(&at_02, &taxonomy, "0.5", &[]),
+        fs::read(kraken2_fixture("paired_c0.5.kraken")).unwrap()
+    );
+}
+
+#[test]
+fn reclassify_writes_report_and_scores() {
+    let directory = tempdir().unwrap();
+    let taxonomy = kraken2_taxonomy(directory.path());
+    let report = directory.path().join("re.kreport");
+    let scores = directory.path().join("scores.tsv");
+    reclassify(
+        &kraken2_fixture("single_c0.kraken"),
+        &taxonomy,
+        "0.35",
+        &[
+            "--report",
+            report.to_str().unwrap(),
+            "--scores",
+            scores.to_str().unwrap(),
+        ],
+    );
+
+    // The report equals make-kreport on Kraken2's own 0.35 output.
+    let expected = directory.path().join("expected.kreport");
+    let output = run(&[
+        "make-kreport",
+        "-k",
+        kraken2_fixture("single_c0.35.kraken").to_str().unwrap(),
+        "-t",
+        taxonomy.to_str().unwrap(),
+        "-o",
+        expected.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fs::read(&report).unwrap(), fs::read(&expected).unwrap());
+
+    // One row per read; every new call keeps at least 35% of the k-mers.
+    let scores = fs::read_to_string(&scores).unwrap();
+    let mut lines = scores.lines();
+    assert_eq!(
+        lines.next(),
+        Some("read_id\toriginal_taxid\toriginal_confidence\ttaxid\tconfidence")
+    );
+    let rows: Vec<Vec<&str>> = lines.map(|line| line.split('\t').collect()).collect();
+    assert_eq!(rows.len(), 200);
+    for row in &rows {
+        let confidence: f64 = row[4].parse().unwrap();
+        assert!(row[3] == "0" || confidence >= 0.35, "{row:?}");
+        assert!(
+            row[1] == "0" || row[2].parse::<f64>().unwrap() > 0.0,
+            "{row:?}"
+        );
+    }
+    assert!(rows.iter().any(|row| row[1] != row[3]), "no call changed");
+}
+
+#[test]
+fn reclassify_rejects_out_of_range_confidence() {
+    let directory = tempdir().unwrap();
+    let taxonomy = kraken2_taxonomy(directory.path());
+    let output = run(&[
+        "reclassify",
+        "-k",
+        kraken2_fixture("single_c0.kraken").to_str().unwrap(),
+        "-t",
+        taxonomy.to_str().unwrap(),
+        "-c",
+        "1.5",
+        "-o",
+        "-",
+    ]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("between 0 and 1"));
+}

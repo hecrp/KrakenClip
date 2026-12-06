@@ -3,6 +3,7 @@ pub mod biom;
 pub mod bracken;
 pub mod cli;
 pub mod combine;
+pub mod confidence;
 pub mod diversity;
 pub mod generate_test_data;
 pub mod io_util;

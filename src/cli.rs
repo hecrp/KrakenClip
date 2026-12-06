@@ -2,6 +2,7 @@ use crate::abundance_matrix::{validate_taxonomic_level, AbundanceMatrix};
 use crate::biom::{BiomMatrixType, BiomTable};
 use crate::bracken::{filter_bracken, parse_bracken_file, write_bracken_file};
 use crate::combine::{self, CombineOptions};
+use crate::confidence;
 use crate::diversity::{
     alpha_from_bracken, beta_matrix, default_sample_name, intern_categories,
     load_category_counts_tsv, load_sample_counts_bracken, load_sample_counts_kreport,
@@ -57,6 +58,8 @@ enum Commands {
     /// Builds a make-kreport taxonomy from nodes.dmp, names.dmp and seqid2taxid.map
     #[command(name = "make-ktaxonomy")]
     MakeKtaxonomy(MakeKtaxonomyArgs),
+    /// Re-calls Kraken2 output at a new confidence threshold, without re-running Kraken2
+    Reclassify(ReclassifyArgs),
     #[command(name = "generate-test-data")]
     GenerateTestData(GenerateTestDataArgs),
 }
@@ -227,6 +230,28 @@ struct MakeKtaxonomyArgs {
 }
 
 #[derive(Args)]
+struct ReclassifyArgs {
+    /// Kraken2 per-read output (--output), with its k-mer hit lists
+    #[arg(short = 'k', long = "log")]
+    log: String,
+    /// Database taxonomy in make_ktaxonomy format (see make-ktaxonomy)
+    #[arg(short = 't', long = "taxonomy")]
+    taxonomy: String,
+    /// New confidence threshold (0 to 1), as kraken2 --confidence
+    #[arg(short, long)]
+    confidence: f64,
+    /// Re-called per-read output, in Kraken2's format
+    #[arg(short, long)]
+    output: String,
+    /// Also write a Kraken report of the new calls
+    #[arg(long)]
+    report: Option<String>,
+    /// Also write per-read original and new calls with their confidence (TSV)
+    #[arg(long)]
+    scores: Option<String>,
+}
+
+#[derive(Args)]
 struct GenerateTestDataArgs {
     #[arg(short, long)]
     output: String,
@@ -252,6 +277,7 @@ pub fn run_cli() {
         Commands::BetaDiversity(args) => run_beta_diversity(args),
         Commands::MakeKreport(args) => run_make_kreport(args),
         Commands::MakeKtaxonomy(args) => run_make_ktaxonomy(args),
+        Commands::Reclassify(args) => run_reclassify(args),
         Commands::GenerateTestData(args) => run_generate_test_data(args),
     };
     if let Err(e) = result {
@@ -837,6 +863,48 @@ fn run_make_ktaxonomy(args: MakeKtaxonomyArgs) -> Result<(), Box<dyn Error>> {
         "Taxonomy with {} of {} taxa written to {}",
         summary.taxa_written, summary.nodes_read, args.output
     );
+    Ok(())
+}
+
+fn run_reclassify(args: ReclassifyArgs) -> Result<(), Box<dyn Error>> {
+    check_single_stdio([args.log.as_str(), args.taxonomy.as_str()], "input")?;
+    check_single_stdio(
+        [
+            Some(&args.output),
+            args.report.as_ref(),
+            args.scores.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(String::as_str),
+        "output",
+    )?;
+    let options = confidence::ReclassifyOptions {
+        confidence: args.confidence,
+        report: args.report.as_deref(),
+        scores: args.scores.as_deref(),
+    };
+    let summary = confidence::reclassify(&args.log, &args.taxonomy, &args.output, &options)?;
+    eprintln!(
+        "{} reads: {} classified before, {} at confidence {} ({} calls changed)",
+        summary.reads,
+        summary.classified_before,
+        summary.classified_after,
+        args.confidence,
+        summary.changed
+    );
+    if summary.unknown_taxa > 0 {
+        eprintln!(
+            "Warning: {} reads hit taxa missing from '{}' (placed under the root); is it the database's taxonomy?",
+            summary.unknown_taxa, args.taxonomy
+        );
+    }
+    if summary.malformed > 0 {
+        eprintln!(
+            "Warning: {} lines are not Kraken2 per-read output and were copied unchanged",
+            summary.malformed
+        );
+    }
     Ok(())
 }
 

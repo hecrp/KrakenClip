@@ -23,6 +23,7 @@ KrakenClip implements functionality inspired by [KrakenTools](https://github.com
 - **Parallel report combination** (`combine-kreports`) with per-sample columns or aggregated output
 - **Bracken filtering** and **alpha/beta diversity** (Shannon, Berger–Parker, Simpson, Fisher, Bray–Curtis)
 - **`make-kreport`** from classification logs + condensed taxonomy, and **`make-ktaxonomy`** to build that taxonomy
+- **`reclassify`**: re-call Kraken2 output at any `--confidence` offline, identical to re-running Kraken2
 - **NCBI 2025 taxonomy repair**: domains that Kraken2 ≤ 2.1.6 reports as `R2` are read as `D`
 - **Criterion benches** and synthetic generators for reports, Bracken tables, and logs
 - **Docker multi-arch image** for x86_64 and ARM64
@@ -98,6 +99,7 @@ Commands:
   beta-diversity      Computes Bray–Curtis beta diversity
   make-kreport        Builds a Kraken report from a log + taxonomy
   make-ktaxonomy      Builds a make-kreport taxonomy from nodes.dmp/names.dmp
+  reclassify          Re-calls Kraken2 output at a new confidence threshold
   generate-test-data  Generates synthetic reports/logs/Bracken tables
 ```
 
@@ -195,6 +197,24 @@ krakenclip make-kreport --log sample.kraken --taxonomy taxonomy.txt -o sample.kr
 
 Counts are aggregated from the log without storing read IDs. The report is byte-identical to `make_kreport.py`: only taxa with reads, children sorted by clade reads, `%6.2f` percentages. Differences: taxids missing from the taxonomy are reported under root with rank `-` and a warning (KrakenTools aborts), and with `--use-read-len` percentages are relative to the total length (KrakenTools divides by the number of reads).
 
+### `reclassify`
+
+Re-calls Kraken2 per-read output at a new `--confidence` without classifying again: the k-mer hit list Kraken2 writes for each read holds everything its `ResolveTree` uses, so with the database taxonomy the call can be recomputed for any threshold (the approach of StringMeUP and Conifer). Classify once at a low confidence, then explore thresholds in seconds:
+
+```bash
+kraken2 --db db --confidence 0 reads.fq --output sample.c0.kraken
+krakenclip make-ktaxonomy --nodes db/taxonomy/nodes.dmp --names db/taxonomy/names.dmp \
+  --seqid2taxid db/seqid2taxid.map -o db.ktaxonomy
+krakenclip reclassify -k sample.c0.kraken -t db.ktaxonomy -c 0.1 -o sample.c0.1.kraken \
+  --report sample.c0.1.kreport --scores sample.scores.tsv
+```
+
+- The output is Kraken2's per-read format (`--use-names` columns are kept), byte-identical to running Kraken2 with that `--confidence`: the tests compare it with real Kraken2 2.1.3 runs, single and paired, at thresholds from 0.1 to 1.
+- The algorithm follows Kraken2's `classify.cc`: the total counts every k-mer, ambiguous (`A`) ones included; the call is the hit taxon with the highest root-to-taxon score (the LCA on ties), which then climbs its lineage until its clade holds `ceil(confidence × total)` k-mers.
+- `--report` writes a `make-kreport`-style report of the new calls; `--scores` writes a TSV with each read's original and new taxon and their confidence (k-mers in the clade / total), for choosing a threshold.
+- Reads Kraken2 left unclassified stay unclassified: `--minimum-hit-groups` counts distinct minimizers, which the output does not record. So thresholds can be raised, but not lowered below the one Kraken2 ran with.
+- Kraken2 2.18's `*` marks in hit lists are accepted.
+
 ### `make-ktaxonomy`
 
 Builds the condensed taxonomy for `make-kreport` from a Kraken database's taxonomy and sequence map, like `make_ktaxonomy.py`:
@@ -248,7 +268,7 @@ Benchmarks cover report parsing, extract, abundance/BIOM, MPA/Krona lineage expo
 cargo run --example basic_usage -- tests/fixtures/report_a.txt
 ```
 
-Public modules include `krk_parser`, `lineage`, `bracken`, `diversity`, `combine`, `ktaxonomy`, `ktaxonomy_builder`, `ranks`, `kreport_builder`, `logkrk_parser`, `sequence_processor`, `abundance_matrix`, and `biom`.
+Public modules include `krk_parser`, `lineage`, `bracken`, `diversity`, `combine`, `confidence`, `ktaxonomy`, `ktaxonomy_builder`, `ranks`, `kreport_builder`, `logkrk_parser`, `sequence_processor`, `abundance_matrix`, and `biom`.
 
 ## Compatibility with KrakenTools
 
@@ -282,6 +302,8 @@ Fixtures under `tests/fixtures/` cover reports, logs, FASTA/FASTQ, Bracken, and 
 ```bash
 KRAKENTOOLS_DIR=/path/to/KrakenTools PYTHON=python3 tests/krakentools/generate_expected.sh
 ```
+
+`tests/fixtures/kraken2/` holds real Kraken2 output (version in `KRAKEN2_VERSION`) for the same simulated reads at several `--confidence` thresholds, single and paired, used to check `reclassify` against Kraken2 itself. `tests/kraken2/generate_expected.sh` rebuilds the tiny database from simulated genomes on the NCBI fixture taxonomy and regenerates them (needs `kraken2` and `python3`).
 
 ## License
 

@@ -37,6 +37,18 @@ pub fn make_kreport(
 ) -> Result<(), Box<dyn Error>> {
     let taxonomy = KTaxonomy::from_file(taxonomy_path)?;
     let direct_counts = aggregate_taxid_counts(log_path, use_read_len)?;
+    write_kreport(taxonomy, &direct_counts, log_path, output_path)
+}
+
+/// Write a Kraken report for direct read counts per taxid (taxid 0 is
+/// unclassified), in `make_kreport.py` layout. `source` names the counts'
+/// origin in warnings.
+pub fn write_kreport(
+    taxonomy: KTaxonomy,
+    direct_counts: &HashMap<u32, u64>,
+    source: &str,
+    output_path: &str,
+) -> Result<(), Box<dyn Error>> {
     let root_id = find_root(&taxonomy);
 
     let mut nodes: HashMap<u32, ReportNode> = taxonomy
@@ -90,7 +102,7 @@ pub fn make_kreport(
         eprintln!(
             "Warning: {} taxid(s) in '{}' are missing from the taxonomy and are reported under root: {}",
             missing.len(),
-            log_path,
+            source,
             preview(&missing)
         );
         let child_level = nodes[&root_id].level + 1;
