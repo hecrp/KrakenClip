@@ -7,16 +7,15 @@
 //! order, so a taxon keeps the parent, depth and name it had where it was
 //! first seen.
 
+use crate::io_util::open_buf_writer;
 use std::collections::HashMap;
 use std::error::Error;
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 
 use rayon::prelude::*;
 
 use crate::krk_parser::{collect_flat_taxons, FlatTaxon};
 
-const BUFFER_SIZE: usize = 256 * 1024;
 const MAIN_LEVELS: [&str; 10] = ["U", "R", "D", "K", "P", "C", "O", "F", "G", "S"];
 
 #[derive(Debug, Clone, Default)]
@@ -208,10 +207,9 @@ pub fn combine_kreports(
         tree.add_report(sample, rows);
     }
 
-    let file = File::create(output_file)?;
-    let mut writer = BufWriter::with_capacity(BUFFER_SIZE, file);
+    let mut writer = open_buf_writer(output_file)?;
     write_combined(&mut writer, &tree, input_files, &sample_names, options)?;
-    writer.flush()?;
+    writer.finish()?;
     Ok(())
 }
 

@@ -1,17 +1,14 @@
 use std::collections::HashMap;
 use std::error::Error;
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::path::Path;
 
 use rayon::prelude::*;
 
 use crate::bracken::{parse_bracken_file, BrackenRecord};
-use crate::io_util::open_buf_reader;
+use crate::io_util::{open_buf_reader, open_buf_writer};
 use crate::krk_parser::iter_flat_taxons;
 use crate::tabular::trim_line_ending;
-
-const BUFFER_SIZE: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlphaMetric {
@@ -398,8 +395,7 @@ pub fn write_beta_matrix(
     matrix: &[Vec<f64>],
     output_file: &str,
 ) -> Result<(), Box<dyn Error>> {
-    let file = File::create(output_file)?;
-    let mut writer = BufWriter::with_capacity(BUFFER_SIZE, file);
+    let mut writer = open_buf_writer(output_file)?;
     write!(writer, "sample")?;
     for sample in samples {
         write!(writer, "\t{}", sample.name)?;
@@ -412,7 +408,7 @@ pub fn write_beta_matrix(
         }
         writeln!(writer)?;
     }
-    writer.flush()?;
+    writer.finish()?;
     Ok(())
 }
 

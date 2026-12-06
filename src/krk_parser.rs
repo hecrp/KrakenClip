@@ -1,10 +1,9 @@
 use memchr::memchr_iter;
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, Write};
-use std::path::Path;
+use std::io::BufRead;
 use std::time::Instant;
 
-use crate::io_util::open_buf_reader;
+use crate::io_util::{open_buf_reader, open_buf_writer};
 
 const TAB_CHAR: u8 = b'\t';
 const SPACE_CHAR: u8 = b' ';
@@ -419,11 +418,9 @@ pub fn write_json_report(report: &KrakenReport, output_path: &str) -> std::io::R
         json["unclassified"] = node_to_json(unclassified);
     }
 
-    let file = std::fs::File::create(Path::new(output_path))?;
-    let mut writer = std::io::BufWriter::new(file);
+    let mut writer = open_buf_writer(output_path)?;
     serde_json::to_writer(&mut writer, &json)?;
-    writer.flush()?;
-    Ok(())
+    writer.finish()
 }
 
 #[cfg(test)]

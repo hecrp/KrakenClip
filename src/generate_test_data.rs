@@ -1,7 +1,7 @@
+use crate::io_util::open_buf_writer;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::time::Instant;
 
 /// Structure to define generation parameters
@@ -143,8 +143,7 @@ pub fn generate_test_data(params: &GeneratorParams) -> Result<(), Box<dyn std::e
 
     let start = Instant::now();
 
-    let file = File::create(&params.output_file)?;
-    let mut writer = BufWriter::new(file);
+    let mut writer = open_buf_writer(&params.output_file)?;
 
     let max_fragments = params.max_fragments;
     let total_fragments = max_fragments / 10; // Use 10% for unclassified
@@ -180,9 +179,10 @@ pub fn generate_test_data(params: &GeneratorParams) -> Result<(), Box<dyn std::e
     )?;
 
     total_lines += fragments_generated.0;
+    writer.finish()?;
 
     let elapsed = start.elapsed();
-    println!("Generated {} lines in {:.2?}", total_lines, elapsed);
+    eprintln!("Generated {} lines in {:.2?}", total_lines, elapsed);
 
     Ok(())
 }
@@ -212,7 +212,7 @@ impl WeightedDistribution {
 //
 // Returns a tuple of (lines_generated, fragments_assigned)
 fn distribute_fragments<R: RngExt>(
-    writer: &mut BufWriter<File>,
+    writer: &mut impl Write,
     fragments: u64,
     depth: usize,
     max_depth: usize,
@@ -333,8 +333,7 @@ fn generate_bracken_data(
     num_lines: usize,
     seed: Option<u64>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let file = File::create(output_file)?;
-    let mut writer = BufWriter::new(file);
+    let mut writer = open_buf_writer(output_file)?;
     writeln!(
         writer,
         "name\ttaxonomy_id\ttaxonomy_lvl\tkraken_assigned_reads\tadded_reads\tnew_est_reads\tfraction_total_reads"
@@ -354,8 +353,8 @@ fn generate_bracken_data(
             "taxon_{taxid}\t{taxid}\tS\t{reads}\t0\t{reads}\t{fraction:.10}"
         )?;
     }
-    writer.flush()?;
-    println!("Generated {num_lines} Bracken rows");
+    writer.finish()?;
+    eprintln!("Generated {num_lines} Bracken rows");
     Ok(())
 }
 
@@ -364,8 +363,7 @@ fn generate_log_data(
     num_lines: usize,
     seed: Option<u64>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let file = File::create(output_file)?;
-    let mut writer = BufWriter::new(file);
+    let mut writer = open_buf_writer(output_file)?;
     let mut rng = make_rng(seed);
     for i in 0..num_lines {
         let taxid = if i % 17 == 0 {
@@ -376,8 +374,8 @@ fn generate_log_data(
         let status = if taxid == 0 { "U" } else { "C" };
         writeln!(writer, "{status}\tread{i}\t{taxid}\t100\t{taxid}:100")?;
     }
-    writer.flush()?;
-    println!("Generated {num_lines} Kraken log lines");
+    writer.finish()?;
+    eprintln!("Generated {num_lines} Kraken log lines");
     Ok(())
 }
 

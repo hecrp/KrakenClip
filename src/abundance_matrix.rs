@@ -1,12 +1,11 @@
+use crate::io_util::open_buf_writer;
 use std::collections::HashMap;
 use std::error::Error;
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::sync::OnceLock;
 
 use crate::krk_parser::KrakenReport;
 
-const BUFFER_SIZE: usize = 256 * 1024;
 const TAXON_LEVELS: &[(&str, &str)] = &[
     ("D", "domain"),
     ("K", "domain (compatibility alias)"),
@@ -212,8 +211,7 @@ impl AbundanceMatrix {
     }
 
     pub fn write_matrix(&self, output_file: &str) -> AbundanceResult<()> {
-        let file = File::create(output_file)?;
-        let mut writer = BufWriter::with_capacity(BUFFER_SIZE, file);
+        let mut writer = open_buf_writer(output_file)?;
 
         write!(writer, "Taxon")?;
         for sample in self.sample_names() {
@@ -229,7 +227,7 @@ impl AbundanceMatrix {
             writeln!(writer)?;
         }
 
-        writer.flush()?;
+        writer.finish()?;
         Ok(())
     }
 }

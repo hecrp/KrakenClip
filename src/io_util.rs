@@ -1,5 +1,9 @@
 //! File opening helpers with transparent gzip support.
 //!
+//! The path `-` means standard input (readers) or standard output (writers),
+//! so commands can sit in Unix pipelines. Gzip input is detected from its
+//! magic bytes, so piped gzip works too.
+//!
 //! Gzip work runs off the calling thread:
 //! - reading: a background thread decompresses into chunks, so inflating
 //!   overlaps with parsing;
@@ -38,36 +42,51 @@ pub fn is_gzip_path(path: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("gz"))
 }
 
-fn looks_like_gzip(file: &mut File) -> io::Result<bool> {
-    let mut magic = [0_u8; 2];
-    let read = file.read(&mut magic)?;
-    use std::io::Seek;
-    file.rewind()?;
-    Ok(read == 2 && magic == [0x1f, 0x8b])
+/// Path that stands for standard input or standard output.
+pub const STDIO_PATH: &str = "-";
+
+/// Open a plain or gzip-compressed file (or stdin for `-`) for buffered
+/// reading.
+pub fn open_buf_reader(path: &str) -> io::Result<Box<dyn BufRead + Send>> {
+    if path == STDIO_PATH {
+        return wrap_reader(BufReader::with_capacity(BUFFER_SIZE, io::stdin()), false);
+    }
+    let file = File::open(path)?;
+    wrap_reader(
+        BufReader::with_capacity(BUFFER_SIZE, file),
+        is_gzip_path(path),
+    )
 }
 
-/// Open a plain or gzip-compressed file for buffered reading.
-pub fn open_buf_reader(path: &str) -> io::Result<Box<dyn BufRead + Send>> {
-    let mut file = File::open(path)?;
-    let gzip = is_gzip_path(path) || looks_like_gzip(&mut file)?;
+/// Decompress when the name says gzip or the data starts with the gzip
+/// magic bytes. Peeking through the buffer works for pipes, which cannot be
+/// rewound.
+fn wrap_reader<R: Read + Send + 'static>(
+    mut reader: BufReader<R>,
+    gzip_name: bool,
+) -> io::Result<Box<dyn BufRead + Send>> {
+    let gzip = gzip_name || reader.fill_buf()?.starts_with(&[0x1f, 0x8b]);
     if gzip {
-        let decoder = MultiGzDecoder::new(BufReader::with_capacity(BUFFER_SIZE, file));
-        Ok(Box::new(ThreadedReader::spawn(decoder)?))
+        Ok(Box::new(ThreadedReader::spawn(MultiGzDecoder::new(
+            reader,
+        ))?))
     } else {
-        Ok(Box::new(BufReader::with_capacity(BUFFER_SIZE, file)))
+        Ok(Box::new(reader))
     }
 }
 
-/// Open a plain or gzip-compressed file for buffered writing.
+/// Open a plain or gzip-compressed file (or stdout for `-`) for buffered
+/// writing.
 ///
 /// Call [`OutputWriter::finish`] when done: it reports errors that dropping
 /// the writer would have to ignore.
 pub fn open_buf_writer(path: &str) -> io::Result<OutputWriter> {
-    let file = File::create(path)?;
-    let inner = if is_gzip_path(path) {
-        Output::Gzip(ParallelGzWriter::new(file, OUTPUT_LEVEL))
+    let inner = if path == STDIO_PATH {
+        Output::Stdout(BufWriter::with_capacity(BUFFER_SIZE, io::stdout()))
+    } else if is_gzip_path(path) {
+        Output::Gzip(ParallelGzWriter::new(File::create(path)?, OUTPUT_LEVEL))
     } else {
-        Output::Plain(BufWriter::with_capacity(BUFFER_SIZE, file))
+        Output::Plain(BufWriter::with_capacity(BUFFER_SIZE, File::create(path)?))
     };
     Ok(OutputWriter { inner })
 }
@@ -78,6 +97,7 @@ pub struct OutputWriter {
 
 enum Output {
     Plain(BufWriter<File>),
+    Stdout(BufWriter<io::Stdout>),
     Gzip(ParallelGzWriter<File>),
 }
 
@@ -86,6 +106,7 @@ impl OutputWriter {
     pub fn finish(self) -> io::Result<()> {
         match self.inner {
             Output::Plain(mut writer) => writer.flush(),
+            Output::Stdout(mut writer) => writer.flush(),
             Output::Gzip(writer) => writer.finish().map(drop),
         }
     }
@@ -96,6 +117,7 @@ impl Write for OutputWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match &mut self.inner {
             Output::Plain(writer) => writer.write(buf),
+            Output::Stdout(writer) => writer.write(buf),
             Output::Gzip(writer) => writer.write(buf),
         }
     }
@@ -104,6 +126,7 @@ impl Write for OutputWriter {
     fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
         match &mut self.inner {
             Output::Plain(writer) => writer.write_all(buf),
+            Output::Stdout(writer) => writer.write_all(buf),
             Output::Gzip(writer) => writer.write_all(buf),
         }
     }
@@ -111,6 +134,7 @@ impl Write for OutputWriter {
     fn flush(&mut self) -> io::Result<()> {
         match &mut self.inner {
             Output::Plain(writer) => writer.flush(),
+            Output::Stdout(writer) => writer.flush(),
             Output::Gzip(writer) => writer.flush(),
         }
     }

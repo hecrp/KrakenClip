@@ -99,6 +99,20 @@ Commands:
   generate-test-data  Generates synthetic reports/logs/Bracken tables
 ```
 
+### Pipes: `-` for stdin and stdout
+
+Any input or output path can be `-`, so commands compose with pipes:
+
+```bash
+kraken2 --db db reads.fq | krakenclip make-kreport -k - -t db.ktaxonomy -o - | head
+zcat reads.fq.gz | krakenclip extract - sample.kraken --taxids 562 -o - | gzip > ecoli.fq.gz
+krakenclip analyze sample.kreport --json - | jq .root.clade_reads
+```
+
+- Gzip input on stdin is detected from its magic bytes; output to `-` is never compressed (pipe it through `gzip`/`pigz`).
+- Only one input and one output of a command may be `-`.
+- Status messages ("written to …") go to stderr, so stdout carries only the data. `analyze` prints its summary to stdout, or to stderr with `--json -`; `alpha-diversity` prints the value to stdout.
+
 ### `analyze`
 
 ```bash

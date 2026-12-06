@@ -1,13 +1,12 @@
+use crate::io_util::open_buf_writer;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 
 use crate::ktaxonomy::KTaxonomy;
 use crate::logkrk_parser::aggregate_taxid_counts;
 
-const BUFFER_SIZE: usize = 256 * 1024;
 const UNCLASSIFIED_TAXID: u32 = 0;
 
 #[derive(Debug, Clone)]
@@ -135,8 +134,7 @@ pub fn make_kreport(
         );
     }
 
-    let file = File::create(output_path)?;
-    let mut writer = BufWriter::with_capacity(BUFFER_SIZE, file);
+    let mut writer = open_buf_writer(output_path)?;
     let total_reads = total_reads.max(1);
     if let Some(unclassified) = nodes.get(&UNCLASSIFIED_TAXID) {
         if unclassified.clade_reads > 0 {
@@ -144,7 +142,7 @@ pub fn make_kreport(
         }
     }
     write_preorder(&mut writer, root_id, &nodes, total_reads)?;
-    writer.flush()?;
+    writer.finish()?;
     Ok(())
 }
 
@@ -212,7 +210,7 @@ fn propagate_clade(start: u32, nodes: &mut HashMap<u32, ReportNode>) {
 }
 
 fn write_preorder(
-    writer: &mut BufWriter<File>,
+    writer: &mut impl Write,
     start: u32,
     nodes: &HashMap<u32, ReportNode>,
     total_reads: u64,
@@ -244,7 +242,7 @@ fn write_preorder(
 }
 
 fn write_node(
-    writer: &mut BufWriter<File>,
+    writer: &mut impl Write,
     node: &ReportNode,
     total_reads: u64,
 ) -> Result<(), Box<dyn Error>> {

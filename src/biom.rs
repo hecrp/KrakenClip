@@ -1,13 +1,10 @@
+use crate::io_util::open_buf_writer;
 use std::error::Error;
-use std::fs::File;
-use std::io::{BufWriter, Write};
 
 use serde::ser::{SerializeTuple, Serializer};
 use serde::Serialize;
 
 use crate::abundance_matrix::{AbundanceMatrix, MatrixRow};
-
-const BUFFER_SIZE: usize = 256 * 1024;
 
 #[derive(Debug)]
 pub enum BiomError {
@@ -66,10 +63,9 @@ impl<'a> BiomTable<'a> {
     }
 
     pub fn write_json(&self, output_file: &str) -> BiomResult<()> {
-        let file = File::create(output_file)?;
-        let mut writer = BufWriter::with_capacity(BUFFER_SIZE, file);
+        let mut writer = open_buf_writer(output_file)?;
         serde_json::to_writer(&mut writer, &self.document())?;
-        writer.flush()?;
+        writer.finish()?;
         Ok(())
     }
 

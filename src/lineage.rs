@@ -3,13 +3,11 @@
 //! Both work line by line on the report, like KrakenTools `kreport2mpa.py`,
 //! `combine_mpa.py` and `kreport2krona.py`, and produce the same output.
 
+use crate::io_util::open_buf_writer;
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 
 use crate::krk_parser::FlatTaxon;
-
-const BUFFER_SIZE: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 pub struct LineageOptions {
@@ -250,8 +248,7 @@ pub fn write_krona_file(
     output_file: &str,
     options: LineageOptions,
 ) -> std::io::Result<()> {
-    let file = File::create(output_file)?;
-    let mut writer = BufWriter::with_capacity(BUFFER_SIZE, file);
+    let mut writer = open_buf_writer(output_file)?;
     for row in krona_rows(rows, options) {
         write!(writer, "{}", row.count)?;
         for part in &row.path {
@@ -259,7 +256,7 @@ pub fn write_krona_file(
         }
         writeln!(writer)?;
     }
-    writer.flush()
+    writer.finish()
 }
 
 /// Write MPA output for one or more `(sample name, report rows)` pairs.
@@ -273,8 +270,7 @@ pub fn write_mpa(
     output_file: &str,
     options: LineageOptions,
 ) -> std::io::Result<()> {
-    let file = File::create(output_file)?;
-    let mut writer = BufWriter::with_capacity(BUFFER_SIZE, file);
+    let mut writer = open_buf_writer(output_file)?;
 
     if let [(name, rows)] = samples {
         if options.display_header {
@@ -283,7 +279,7 @@ pub fn write_mpa(
         for row in mpa_rows(rows, options) {
             writeln!(writer, "{}\t{}", row.path, row.value)?;
         }
-        return writer.flush();
+        return writer.finish();
     }
 
     write!(writer, "#Classification")?;
@@ -303,7 +299,7 @@ pub fn write_mpa(
         }
         writeln!(writer)?;
     }
-    writer.flush()
+    writer.finish()
 }
 
 /// Merge per-sample MPA rows following `combine_mpa.py`: lineages are

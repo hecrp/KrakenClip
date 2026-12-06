@@ -874,3 +874,145 @@ fn analyze_exits_quietly_when_stdout_is_closed() {
     assert!(output.status.success(), "{:?}: {stderr}", output.status);
     assert!(stderr.is_empty(), "{stderr}");
 }
+
+fn run_with_stdin(arguments: &[&str], input: &[u8]) -> Output {
+    use std::process::Stdio;
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_krakenclip"))
+        .args(arguments)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("KrakenClip should execute");
+    let mut stdin = child.stdin.take().unwrap();
+    let input = input.to_vec();
+    // Feed stdin from another thread so a large output cannot deadlock.
+    let feeder = std::thread::spawn(move || stdin.write_all(&input));
+    let output = child.wait_with_output().unwrap();
+    feeder.join().unwrap().unwrap();
+    output
+}
+
+#[test]
+fn make_kreport_reads_gzip_log_from_stdin_and_writes_stdout() {
+    let directory = tempdir().unwrap();
+    let expected = directory.path().join("expected.kreport");
+    let log = fixture("kraken.log");
+    let taxonomy = fixture("taxonomy_mini.txt");
+    let output = run(&[
+        "make-kreport",
+        "-k",
+        log.to_str().unwrap(),
+        "-t",
+        taxonomy.to_str().unwrap(),
+        "-o",
+        expected.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "{output:?}");
+
+    // Compressed stdin is detected from the gzip magic bytes.
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&fs::read(&log).unwrap()).unwrap();
+    let gz_log = encoder.finish().unwrap();
+    let piped = run_with_stdin(
+        &[
+            "make-kreport",
+            "-k",
+            "-",
+            "-t",
+            taxonomy.to_str().unwrap(),
+            "-o",
+            "-",
+        ],
+        &gz_log,
+    );
+    assert!(piped.status.success(), "{piped:?}");
+    assert_eq!(piped.stdout, fs::read(&expected).unwrap());
+    // Status messages go to stderr, keeping stdout clean for the report.
+    assert!(String::from_utf8_lossy(&piped.stderr).contains("written to -"));
+}
+
+#[test]
+fn extract_streams_reads_between_stdin_and_stdout() {
+    let directory = tempdir().unwrap();
+    let expected = directory.path().join("expected.fastq");
+    let log = fixture("kraken.log");
+    let output = run(&[
+        "extract",
+        fixture("reads.fastq").to_str().unwrap(),
+        log.to_str().unwrap(),
+        "--output",
+        expected.to_str().unwrap(),
+        "--taxids",
+        "3",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+
+    let piped = run_with_stdin(
+        &[
+            "extract",
+            "-",
+            log.to_str().unwrap(),
+            "--output",
+            "-",
+            "--taxids",
+            "3",
+        ],
+        &fs::read(fixture("reads.fastq")).unwrap(),
+    );
+    assert!(piped.status.success(), "{piped:?}");
+    assert_eq!(piped.stdout, fs::read(&expected).unwrap());
+}
+
+#[test]
+fn extract_rejects_two_inputs_from_stdin() {
+    let output = run_with_stdin(
+        &["extract", "-", "-", "--output", "-", "--taxids", "3"],
+        b"",
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("only one input path may be '-'"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn analyze_json_to_stdout_is_pure_json() {
+    let report = fixture("report_a.txt");
+    let output = run(&["analyze", report.to_str().unwrap(), "--json", "-"]);
+    assert!(output.status.success(), "{output:?}");
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(json.is_object() || json.is_array());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("File parsing time"), "{stderr}");
+}
+
+#[test]
+fn combine_kreports_reads_one_report_from_stdin() {
+    let directory = tempdir().unwrap();
+    let expected = directory.path().join("combined.txt");
+    let a = fixture("report_a.txt");
+    let b = fixture("report_b.txt");
+    let output = run(&[
+        "combine-kreports",
+        a.to_str().unwrap(),
+        b.to_str().unwrap(),
+        "-o",
+        expected.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "{output:?}");
+
+    let piped = run_with_stdin(
+        &["combine-kreports", "-", b.to_str().unwrap(), "-o", "-"],
+        &fs::read(&a).unwrap(),
+    );
+    assert!(piped.status.success(), "{piped:?}");
+    let piped = String::from_utf8(piped.stdout).unwrap();
+    let expected = fs::read_to_string(&expected).unwrap();
+    // Only the sample label derived from the path may differ.
+    assert_eq!(piped.lines().count(), expected.lines().count());
+    assert_eq!(piped.lines().last(), expected.lines().last());
+}

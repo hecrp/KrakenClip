@@ -8,6 +8,7 @@ use crate::diversity::{
     write_beta_matrix, AlphaMetric,
 };
 use crate::generate_test_data;
+use crate::io_util::{open_buf_writer, STDIO_PATH};
 use crate::kreport_builder;
 use crate::krk_parser;
 use crate::lineage::{self, LineageOptions};
@@ -19,12 +20,9 @@ use memory_stats::memory_stats;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
-use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::time::Instant;
-
-const BUFFER_SIZE: usize = 512 * 1024;
 
 #[derive(Parser)]
 #[command(version = env!("CARGO_PKG_VERSION"), about = "A high-performance toolkit for processing Kraken2 reports, logs, and sequence files")]
@@ -240,6 +238,19 @@ pub fn run_cli() {
     }
 }
 
+/// At most one of `paths` may be `-`: there is only one stdin and one stdout.
+fn check_single_stdio<'a>(
+    paths: impl IntoIterator<Item = &'a str>,
+    stream: &str,
+) -> Result<(), Box<dyn Error>> {
+    if paths.into_iter().filter(|path| *path == STDIO_PATH).count() > 1 {
+        return Err(
+            format!("only one {stream} path may be '-' ({stream} is a single stream)").into(),
+        );
+    }
+    Ok(())
+}
+
 fn is_broken_pipe(error: &(dyn Error + 'static)) -> bool {
     error
         .downcast_ref::<std::io::Error>()
@@ -251,10 +262,18 @@ fn run_analyze(args: AnalyzeArgs) -> Result<(), Box<dyn Error>> {
     let start_time = Instant::now();
     let (report, parse_time) = krk_parser::parse_kraken2_report(&args.report)
         .map_err(|e| format!("Error parsing Kraken2 report file '{}': {}", args.report, e))?;
-    // Buffered, locked stdout: the subtree can be long, and write errors
+    // `--json -` makes stdout pure JSON, so the summary goes to stderr.
+    let json_to_stdout = args.json.as_deref() == Some(STDIO_PATH);
+    if json_to_stdout && args.taxon_id.is_some() {
+        return Err("--json - cannot be combined with --tax-id (both write to stdout)".into());
+    }
+    // Buffered, locked output: the subtree can be long, and write errors
     // (a closed pipe) must come back as errors, not `println!` panics.
-    let stdout = std::io::stdout();
-    let mut out = BufWriter::new(stdout.lock());
+    let mut out: Box<dyn Write> = if json_to_stdout {
+        Box::new(std::io::stderr().lock())
+    } else {
+        Box::new(BufWriter::new(std::io::stdout().lock()))
+    };
     if let Some(taxon_id) = args.taxon_id {
         match find_taxon_info(&report.root, taxon_id as u64) {
             Some(taxon_info) => write_taxon_info(&mut out, &taxon_info)?,
@@ -264,7 +283,9 @@ fn run_analyze(args: AnalyzeArgs) -> Result<(), Box<dyn Error>> {
     if let Some(json_output) = args.json {
         krk_parser::write_json_report(&report, &json_output)
             .map_err(|e| format!("Error writing JSON report '{}': {}", json_output, e))?;
-        writeln!(out, "JSON report written to {}", json_output)?;
+        if !json_to_stdout {
+            writeln!(out, "JSON report written to {}", json_output)?;
+        }
     }
     let after_memory = memory_stats().map(|s| s.physical_mem).unwrap_or(0);
     writeln!(
@@ -283,6 +304,29 @@ fn run_analyze(args: AnalyzeArgs) -> Result<(), Box<dyn Error>> {
 }
 
 fn run_extract(args: ExtractArgs) -> Result<(), Box<dyn Error>> {
+    check_single_stdio(
+        [
+            Some(&args.sequence),
+            Some(&args.log),
+            args.sequence2.as_ref(),
+            args.report.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(String::as_str),
+        "input",
+    )?;
+    check_single_stdio(
+        [
+            Some(&args.output),
+            args.output2.as_ref(),
+            args.stats_output.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(String::as_str),
+        "output",
+    )?;
     if args.sequence2.is_some() != args.output2.is_some() {
         return Err(
             "--sequence2/--s2 and --output2/--o2 must be provided together for paired-end extraction."
@@ -309,7 +353,7 @@ fn run_extract(args: ExtractArgs) -> Result<(), Box<dyn Error>> {
 
     if (args.include_children || args.include_parents) && args.report.is_some() {
         let report_file = args.report.clone().unwrap();
-        println!("Reading taxonomy from report file: {}", report_file);
+        eprintln!("Reading taxonomy from report file: {}", report_file);
         let (report, _) = krk_parser::parse_kraken2_report(&report_file)
             .map_err(|e| format!("Error parsing Kraken2 report file '{}': {}", report_file, e))?;
         let mut expanded_count = 0;
@@ -328,7 +372,7 @@ fn run_extract(args: ExtractArgs) -> Result<(), Box<dyn Error>> {
             }
         }
         expanded_taxids = new_taxids;
-        println!(
+        eprintln!(
             "Expanded to {} taxids (added {} through hierarchy)",
             expanded_taxids.len(),
             expanded_count
@@ -373,11 +417,11 @@ fn run_extract(args: ExtractArgs) -> Result<(), Box<dyn Error>> {
         .map_err(|e| std::io::Error::other(e.to_string()))?
     };
 
-    println!("Sequences extracted successfully to {}", args.output);
+    eprintln!("Sequences extracted successfully to {}", args.output);
     if let Some(output2) = &args.output2 {
-        println!("Paired sequences written to {}", output2);
+        eprintln!("Paired sequences written to {}", output2);
     }
-    println!(
+    eprintln!(
         "{} sequences matching {} taxids",
         stats.written_sequences,
         expanded_taxids.len()
@@ -385,7 +429,7 @@ fn run_extract(args: ExtractArgs) -> Result<(), Box<dyn Error>> {
 
     if let Some(ref stats_file) = args.stats_output {
         generate_statistics_file(stats_file, &taxid_counts, &original_taxids, stats, &args)?;
-        println!("Statistics written to {}", stats_file);
+        eprintln!("Statistics written to {}", stats_file);
     }
     Ok(())
 }
@@ -397,8 +441,7 @@ fn generate_statistics_file(
     process_stats: sequence_processor::ProcessStats,
     args: &ExtractArgs,
 ) -> Result<(), Box<dyn Error>> {
-    let file = File::create(stats_file)?;
-    let mut writer = BufWriter::with_capacity(BUFFER_SIZE, file);
+    let mut writer = open_buf_writer(stats_file)?;
     let total_sequences = process_stats.total_sequences;
     // Reads assigned to the selected taxids in the Kraken log. Per-taxid
     // percentages are relative to this total.
@@ -484,11 +527,12 @@ fn generate_statistics_file(
             taxid, count, percent_of_extracted, percent_of_total, is_original
         )?;
     }
-    writer.flush()?;
+    writer.finish()?;
     Ok(())
 }
 
 fn run_abundance_matrix(args: AbundanceMatrixArgs) -> Result<(), Box<dyn Error>> {
+    check_single_stdio(args.input.iter().map(String::as_str), "input")?;
     if !validate_taxonomic_level(&args.level) {
         return Err(format!(
             "The taxonomic level '{}' is not valid. Use D/K, P, C, O, F, G or S.",
@@ -542,7 +586,7 @@ fn run_abundance_matrix(args: AbundanceMatrixArgs) -> Result<(), Box<dyn Error>>
     let parsed: Result<Vec<_>, String> = jobs
         .par_iter()
         .map(|(file, sample_name)| {
-            println!("Processing sample: {sample_name}");
+            eprintln!("Processing sample: {sample_name}");
             let (report, _) = krk_parser::parse_kraken2_report(file)
                 .map_err(|error| format!("Error parsing Kraken2 report file '{file}': {error}"))?;
             Ok((sample_name.clone(), report))
@@ -570,14 +614,14 @@ fn run_abundance_matrix(args: AbundanceMatrixArgs) -> Result<(), Box<dyn Error>>
             }
             if args.format == "tsv" {
                 matrix.write_matrix(&args.output)?;
-                println!(
+                eprintln!(
                     "Abundance matrix successfully generated in: {}",
                     args.output
                 );
             } else {
                 BiomTable::from_abundance_matrix(&matrix, biom_matrix_type)
                     .write_json(&args.output)?;
-                println!(
+                eprintln!(
                     "BIOM format output successfully generated in: {}",
                     args.output
                 );
@@ -618,13 +662,13 @@ fn run_lineage_export(
 
     if args.format == "mpa" {
         lineage::write_mpa(&samples, &args.output, options)?;
-        println!(
+        eprintln!(
             "MPA format output successfully generated in: {}",
             args.output
         );
     } else {
         lineage::write_krona_file(&samples[0].1, &args.output, options)?;
-        println!(
+        eprintln!(
             "Krona format output successfully generated in: {}",
             args.output
         );
@@ -633,6 +677,7 @@ fn run_lineage_export(
 }
 
 fn run_combine_kreports(args: CombineKreportsArgs) -> Result<(), Box<dyn Error>> {
+    check_single_stdio(args.input.iter().map(String::as_str), "input")?;
     let _ = args.display_headers;
     let options = CombineOptions {
         sample_names: args.sample_names,
@@ -640,7 +685,7 @@ fn run_combine_kreports(args: CombineKreportsArgs) -> Result<(), Box<dyn Error>>
         only_combined: args.only_combined,
     };
     combine::combine_kreports(&args.input, &args.output, &options)?;
-    println!("Combined report written to {}", args.output);
+    eprintln!("Combined report written to {}", args.output);
     Ok(())
 }
 
@@ -661,7 +706,7 @@ fn run_filter_bracken(args: FilterBrackenArgs) -> Result<(), Box<dyn Error>> {
     };
     let filtered = filter_bracken(&records, include.as_ref(), exclude.as_ref());
     write_bracken_file(&args.output, &filtered)?;
-    println!(
+    eprintln!(
         "Wrote {} Bracken records to {}",
         filtered.len(),
         args.output
@@ -679,6 +724,7 @@ fn run_alpha_diversity(args: AlphaDiversityArgs) -> Result<(), Box<dyn Error>> {
 }
 
 fn run_beta_diversity(args: BetaDiversityArgs) -> Result<(), Box<dyn Error>> {
+    check_single_stdio(args.input.iter().map(String::as_str), "input")?;
     type LoadResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
     let send_error = |e: Box<dyn Error>| -> Box<dyn Error + Send + Sync> { e.to_string().into() };
     let names: Vec<String> = args
@@ -733,18 +779,19 @@ fn run_beta_diversity(args: BetaDiversityArgs) -> Result<(), Box<dyn Error>> {
     let samples = samples.map_err(|e| e.to_string())?;
     let matrix = beta_matrix(&samples);
     write_beta_matrix(&samples, &matrix, &args.output)?;
-    println!("Beta diversity matrix written to {}", args.output);
+    eprintln!("Beta diversity matrix written to {}", args.output);
     Ok(())
 }
 
 fn run_make_kreport(args: MakeKreportArgs) -> Result<(), Box<dyn Error>> {
+    check_single_stdio([args.log.as_str(), args.taxonomy.as_str()], "input")?;
     kreport_builder::make_kreport(&args.log, &args.taxonomy, &args.output, args.use_read_len)?;
-    println!("Kraken report written to {}", args.output);
+    eprintln!("Kraken report written to {}", args.output);
     Ok(())
 }
 
 fn run_generate_test_data(args: GenerateTestDataArgs) -> Result<(), Box<dyn Error>> {
     generate_test_data::generate_data_with_seed(&args.output, args.lines, &args.r#type, args.seed)?;
-    println!("Test data generated successfully");
+    eprintln!("Test data generated successfully");
     Ok(())
 }
