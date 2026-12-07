@@ -43,5 +43,6 @@ Rust panic raises an exception instead of killing the interpreter. Do not pass
   `IsADirectoryError`, other OS failures `OSError`, bad arguments
   `ValueError`, and malformed input (a bad report, a corrupt or truncated
   gzip stream) `krakenclip.KrakenClipError`, a subclass of `ValueError`.
-- **Sample names** must be unique; the defaults are the file stems with `_<n>`
-  added to a repeated stem.
+- **Sample names** must be unique. The defaults follow the CLI's single rule:
+  the file stem, `sample_<n>` for `"-"`, and `_<n>` added until the name is
+  free (`a/r b/r c/r_2` give `r`, `r_2`, `r_2_3`).

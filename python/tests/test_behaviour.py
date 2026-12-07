@@ -398,3 +398,81 @@ def test_alpha_diversity_rejects_strings_and_bytes(bad):
         kc.alpha_diversity(bad)
     with pytest.raises(TypeError):
         kc.alpha_diversity(["x"])
+
+
+# --- review round 2: one naming rule ---------------------------------------
+
+
+def _colliding(tmp_path, source, names):
+    paths = []
+    for name in names:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(source.read_bytes())
+        paths.append(path)
+    return paths
+
+
+def test_default_names_never_repeat_when_suffixed_names_collide(tmp_path):
+    expected = ["r", "r_2", "r_2_3"]
+    reports = _colliding(tmp_path, REPORT, ["a/r.kreport", "b/r.kreport", "c/r_2.kreport"])
+    assert sorted(set(kc.long_table(reports)["sample"])) == sorted(expected)
+    matrix = kc.abundance_matrix(reports)
+    assert matrix["samples"] == sorted(expected)
+    assert len(matrix["values"][0]) == 3
+    sections = [
+        line.removeprefix("@SampleID:")
+        for line in kc.cami_profile(reports).splitlines()
+        if line.startswith("@SampleID:")
+    ]
+    assert sections == expected
+    brackens = _colliding(tmp_path, S1, ["a/r.bracken", "b/r.bracken", "c/r_2.bracken"])
+    assert kc.beta_diversity(brackens)[0] == expected
+    assert kc.beta_diversity(reports, input_type="kreport")[0] == expected
+
+
+_OTHER = KRAKENTOOLS / "sample1.krakenuniq"
+
+
+@pytest.mark.parametrize(
+    ("call", "stdin", "expected"),
+    [
+        ("sorted(set(kc.long_table(['-', P])['sample']))", REPORT, ["sample1", "sample_1"]),
+        ("kc.abundance_matrix([P, '-'])['samples']", REPORT, ["sample1", "sample_2"]),
+        (
+            "[l[len('@SampleID:'):] for l in kc.cami_profile(['-', P]).splitlines()"
+            " if l.startswith('@SampleID')]",
+            REPORT,
+            ["sample_1", "sample1"],
+        ),
+        ("kc.beta_diversity([B, '-'])[0]", S1, ["sample1", "sample_2"]),
+    ],
+)
+def test_stdin_samples_are_named_by_position_everywhere(call, stdin, expected):
+    """`-` reads the process's stdin, so each case runs in its own process."""
+    import subprocess
+    import sys
+
+    program = (
+        f"import krakenclip as kc\nP, B = {str(_OTHER)!r}, {str(S1)!r}\nprint({call})\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", program],
+        input=stdin.read_bytes(),
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr.decode()
+    assert result.stdout.decode().strip() == str(expected)
+
+
+def test_numpy_float_counts_take_the_float_path():
+    np = pytest.importorskip("numpy")
+    counts = np.array([1.0, 2.0, 3.0, 10.0])
+    assert kc.alpha_diversity(counts) == kc.alpha_diversity([1, 2, 3, 10])
+    assert kc.alpha_diversity(np.array([1, 2, 3, 10], dtype=np.int64)) == kc.alpha_diversity(
+        [1, 2, 3, 10]
+    )
+    with pytest.raises(ValueError, match="non-negative integers"):
+        kc.alpha_diversity(np.array([1.0, 2.5]))
+    with pytest.raises(TypeError):
+        kc.alpha_diversity([object()])

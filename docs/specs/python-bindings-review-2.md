@@ -28,7 +28,7 @@ Round 1 items verified by hand:
 - `into_parts` is correct: `rows()` fills the sample-name cache first.
 - The documentation is clear.
 
-## R3 (required): repeated default sample names still collide, so samples are lost
+## R3 (required) [done]: repeated default sample names still collide, so samples are lost
 
 `abundance_matrix::sample_jobs` adds `_<n>` to a repeated stem, but it does
 not check that the suffixed name is free, and it never records that name as
@@ -93,7 +93,7 @@ only one of them is correct. They also differ for `-`: `sample_jobs` gives
 - `-` gives `sample_<n>` everywhere.
 - The README sentence on sample naming describes the single rule.
 
-## N1 (nit, performance): float counts raise one Python exception per element
+## N1 [done] (nit, performance): float counts raise one Python exception per element
 
 `counts_arg` (`python/src/lib.rs`, the `match item.extract::<i64>()` arm)
 tries `i64` first. For every float element, that builds a `PyErr`: an
@@ -114,3 +114,13 @@ As in round 1:
 - Work on your branch, with the core fix in its own commit.
 - Run the same checks.
 - Record the result in §12 of `python-bindings.md`, and mark the items here.
+
+## Resolution
+
+R3 and N1 done on `claude/blissful-davinci-ug12um`; see "Review round 2" in
+§12 of `python-bindings.md`. The core fix is its own commit. Checks after the
+change: `cargo fmt`, both clippy commands (1.86), `cargo test --locked`,
+`cargo bench --no-run`, `pytest python/tests` (118 passed, debug build) and
+the same suite against an optimized `pip install ./python` in a clean
+virtualenv.
+

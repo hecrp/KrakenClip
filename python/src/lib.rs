@@ -31,17 +31,17 @@ use pyo3::exceptions::{
     PyValueError,
 };
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyByteArray, PyBytes, PyDict, PyString};
+use pyo3::types::{PyAny, PyByteArray, PyBytes, PyDict, PyFloat, PyString};
 
 use krakenclip::abundance_matrix::{
-    build_matrix, load_sample_rows, sample_jobs, validate_taxonomic_level, AbundanceMatrixError,
+    build_matrix, load_sample_rows, sample_jobs, sample_names as default_sample_names,
+    validate_taxonomic_level, AbundanceMatrixError,
 };
 use krakenclip::bracken::{parse_bracken_file, BrackenError};
 use krakenclip::cami::{sample_id, write_cami_to, CamiOptions};
 use krakenclip::confidence::{self, ReclassifyOptions};
 use krakenclip::diversity::{
-    alpha_from_bracken, alpha_from_counts, beta_matrix_with, default_sample_names, load_samples,
-    AlphaMetric, BetaMetric,
+    alpha_from_bracken, alpha_from_counts, beta_matrix_with, load_samples, AlphaMetric, BetaMetric,
 };
 use krakenclip::kreport_builder;
 use krakenclip::krk_parser::{collect_flat_taxons, parent_taxids};
@@ -226,11 +226,14 @@ fn counts_arg(counts: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     let mut values = Vec::new();
     for item in iterable.try_iter()? {
         let item = item?;
-        // Integers first (exact); floats are accepted when integral, as
-        // pandas columns often become float64 after a merge or `fillna`.
-        let count = match item.extract::<i64>() {
-            Ok(count) => count as f64,
-            Err(_) => item.extract::<f64>()?,
+        // Floats (numpy.float64 subclasses float) are accepted when integral,
+        // as pandas columns often become float64 after a merge or `fillna`.
+        // Check for them first: trying an integer extraction on a float
+        // builds and drops a Python exception per element.
+        let count = if item.is_instance_of::<PyFloat>() {
+            item.extract::<f64>()?
+        } else {
+            item.extract::<i64>()? as f64
         };
         if !(count.is_finite() && count >= 0.0 && count == count.trunc()) {
             return Err(value_error(format!(

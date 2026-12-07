@@ -439,3 +439,21 @@ Deviations and decisions:
 - O2: `min_abundance` and `min_percentage` must be finite and non-negative.
 - Not run (no timings, as asked): no benchmarks.
 
+### Review round 2 (see `python-bindings-review-2.md`)
+
+- R3: `abundance_matrix::sample_names` is the only naming rule: file stem,
+  `sample_<n>` for `-` or a path without a UTF-8 stem, and `_<n>` repeated
+  until the name is free. `sample_jobs` and the CLI's `beta-diversity` use it
+  (beta used to label stdin `-`), and the bindings use it for every default
+  name. `diversity::default_sample_name` and `default_sample_names` were
+  removed. `load_sample_rows` and `build_matrix` now return an
+  `InvalidInput` error for repeated names, so no caller depends on
+  `add_sample` overwriting; that method is unchanged and its unit test still
+  documents the overwrite. MPA and Krona keep KrakenTools' own naming.
+  Tests: Rust unit tests for the rule, CLI tests for `a/r b/r c/r_2` (TSV,
+  long, CAMI, beta) and stdin, and pytest for the four Python functions
+  (stdin cases in subprocesses).
+- N1: `counts_arg` checks `PyFloat` first (`numpy.float64` is a float) and
+  only extracts integers otherwise, so no exception is built per float
+  element. Checked by reading the code; no benchmark was run.
+
