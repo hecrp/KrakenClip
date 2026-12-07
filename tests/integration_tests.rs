@@ -465,6 +465,189 @@ fn beta_diversity_gives_repeated_file_names_their_own_labels() {
     assert!(lines.next().unwrap().starts_with("same_2\t"));
 }
 
+/// Three reports named `a/r`, `b/r` and `c/r_2`: the second repeats a stem and
+/// its suffixed name is the third's, which must still get its own label.
+fn colliding_reports(directory: &Path) -> Vec<PathBuf> {
+    let sources = [
+        fixture("report_a.txt"),
+        fixture("report_b.txt"),
+        fixture("kraken2/report.kreport"),
+    ];
+    let names = ["a/r.kreport", "b/r.kreport", "c/r_2.kreport"];
+    sources
+        .iter()
+        .zip(names)
+        .map(|(source, name)| {
+            let path = directory.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::copy(source, &path).unwrap();
+            path
+        })
+        .collect()
+}
+
+fn matrix_column(matrix: &str, sample: &str) -> Vec<(String, String)> {
+    let mut lines = matrix.lines();
+    let column = lines
+        .next()
+        .unwrap()
+        .split('\t')
+        .position(|name| name == sample)
+        .unwrap_or_else(|| panic!("no column {sample} in {matrix}"));
+    let mut cells: Vec<_> = lines
+        .map(|line| {
+            let fields: Vec<_> = line.split('\t').collect();
+            (fields[0].to_string(), fields[column].to_string())
+        })
+        .filter(|(_, value)| value.parse::<f64>().unwrap() != 0.0)
+        .collect();
+    cells.sort();
+    cells
+}
+
+#[test]
+fn abundance_matrix_keeps_samples_whose_suffixed_names_collide() {
+    let directory = tempdir().unwrap();
+    let reports = colliding_reports(directory.path());
+    let paths: Vec<&str> = reports.iter().map(|path| path.to_str().unwrap()).collect();
+    let matrix_of = |inputs: &[&str]| -> String {
+        let mut arguments = vec!["abundance-matrix"];
+        arguments.extend(inputs);
+        arguments.extend(["-o", "-"]);
+        let output = run(&arguments);
+        assert!(output.status.success(), "{:?}", output.stderr);
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    let combined = matrix_of(&paths);
+    assert_eq!(combined.lines().next(), Some("Taxon\tr\tr_2\tr_2_3"));
+    // Each column holds what the report gives when run alone.
+    for (path, sample) in paths.iter().zip(["r", "r_2", "r_2_3"]) {
+        assert_eq!(
+            matrix_column(&combined, sample),
+            matrix_column(&matrix_of(&[path]), &path_stem(path)),
+            "{sample}"
+        );
+    }
+
+    let long_of = |inputs: &[&str]| -> String {
+        let mut arguments = vec!["abundance-matrix"];
+        arguments.extend(inputs);
+        arguments.extend(["--format", "long", "-o", "-"]);
+        let output = run(&arguments);
+        assert!(output.status.success(), "{:?}", output.stderr);
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let rows_of = |long: &str, sample: &str| {
+        long.lines()
+            .skip(1)
+            .filter(|line| line.split('\t').next() == Some(sample))
+            .count()
+    };
+    let combined = long_of(&paths);
+    for (path, sample) in paths.iter().zip(["r", "r_2", "r_2_3"]) {
+        let alone = long_of(&[path]);
+        assert!(rows_of(&alone, &path_stem(path)) > 0);
+        assert_eq!(
+            rows_of(&combined, sample),
+            rows_of(&alone, &path_stem(path)),
+            "{sample}"
+        );
+    }
+    assert_eq!(
+        combined.lines().count() - 1,
+        paths
+            .iter()
+            .map(|path| long_of(&[path]).lines().count() - 1)
+            .sum::<usize>()
+    );
+}
+
+fn path_stem(path: &str) -> String {
+    Path::new(path)
+        .file_stem()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn beta_diversity_and_cami_name_samples_like_abundance_matrix() {
+    let directory = tempdir().unwrap();
+    let mut brackens = Vec::new();
+    for name in ["a/r.bracken", "b/r.bracken", "c/r_2.bracken"] {
+        let path = directory.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::copy(fixture("bracken_sample.tsv"), &path).unwrap();
+        brackens.push(path);
+    }
+    let output = run(&[
+        "beta-diversity",
+        "-i",
+        brackens[0].to_str().unwrap(),
+        brackens[1].to_str().unwrap(),
+        brackens[2].to_str().unwrap(),
+        "-o",
+        "-",
+    ]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let matrix = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(matrix.lines().next(), Some("sample\tr\tr_2\tr_2_3"));
+
+    let reports = colliding_reports(directory.path());
+    let output = run(&[
+        "abundance-matrix",
+        reports[0].to_str().unwrap(),
+        reports[1].to_str().unwrap(),
+        reports[2].to_str().unwrap(),
+        "--format",
+        "cami",
+        "-o",
+        "-",
+    ]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let profile = String::from_utf8(output.stdout).unwrap();
+    let ids: Vec<_> = profile
+        .lines()
+        .filter_map(|line| line.strip_prefix("@SampleID:"))
+        .collect();
+    assert_eq!(ids, ["r", "r_2", "r_2_3"]);
+}
+
+#[test]
+fn stdin_samples_are_named_by_position_everywhere() {
+    let report = fs::read(fixture("kraken2/report.kreport")).unwrap();
+    let bracken = fs::read(fixture("bracken_sample.tsv")).unwrap();
+    let other = fixture("bracken_sample.tsv");
+
+    let output = run_with_stdin(
+        &[
+            "beta-diversity",
+            "-i",
+            other.to_str().unwrap(),
+            "-",
+            "-o",
+            "-",
+        ],
+        &bracken,
+    );
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let matrix = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        matrix.lines().next(),
+        Some("sample\tbracken_sample\tsample_2")
+    );
+
+    let output = run_with_stdin(
+        &["abundance-matrix", "-", "-o", "-", "--include-unclassified"],
+        &report,
+    );
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let matrix = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(matrix.lines().next(), Some("Taxon\tsample_1"));
+}
+
 #[test]
 fn make_kreport_from_log_and_taxonomy() {
     let directory = tempdir().unwrap();

@@ -164,12 +164,16 @@ CAMI profiles list every taxon at a CAMI rank with its lineage (`TAXPATH`, `TAXP
 
 - Rank codes `D`, `P`, `C`, `O`, `F`, `G`, `S` become superkingdom … species. Other taxa (`K`, `R1`, `S1`, …) are not written, and ranks missing from a lineage are left empty (`||`), as the format requires.
 - Percentages are of classified reads, so reads that stop above a rank leave that rank's sum below 100. With `--include-unclassified` they are of all reads; `--min-abundance` drops taxa below a percentage.
-- SampleIDs are the report file names reduced to `[A-Za-z0-9._]` (`sample_<n>` for stdin). `|` and tabs in taxon names become `_`.
+- SampleIDs are the sample names (see [Sample names](#sample-names)) reduced to `[A-Za-z0-9._]` (`sample_<n>` for stdin). `|` and tabs in taxon names become `_`.
 - Profiles load in OPAL 1.0.14, and OPAL scores a profile against itself with zero L1 and UniFrac error.
 
 MPA and Krona output is byte-identical to KrakenTools (see [Testing](#testing)). A single-report MPA gets the `#Classification` header only with `--display-header`; a merged table always has it, with each sample named after its report file (what `combine_mpa.py` shows for tables written with `--display-header`). Non-traditional ranks (`R1`, `S1`, ...) become `x__` levels and are only written with `--intermediate-ranks`; in Krona their direct reads go to the nearest traditional ancestor.
 
 Reports with the 8-column `--report-minimizer-data` layout are accepted everywhere, and so are KrakenUniq reports (`%`, `reads`, `taxReads`, `kmers`, `dup`, `cov`, `taxID`, `rank`, `taxName`): the column layout is detected per line, `#` comment and `%` header lines are skipped, and rank names are converted to Kraken codes (`species` → `S`, `kingdom` → `K`, `superkingdom`/`domain` → `D`, unranked taxa → `R1`, `G1`, … from their parent, taxid 1 → `R`, taxid 0 → `U`). KrakenUniq MPA output is byte-identical to `kreport2mpa.py`; with `--intermediate-ranks` KrakenClip does not list root as `x__root`, and Krona output keeps the unclassified reads, which KrakenTools drops for KrakenUniq input. `combine-kreports` mixes KrakenUniq and Kraken2 reports (`combine_kreports.py` fails on KrakenUniq reports).
+
+#### Sample names
+
+`abundance-matrix` (TSV, BIOM, long and CAMI), `beta-diversity` and the Python bindings name samples with one rule: the file name without its extension, `sample_<n>` for stdin (`-`) or a path without a usable stem (`n` is the 1-based position of the input), and `_<n>` added to a name an earlier input already has, repeated until the name is free. So `a/r.kreport b/r.kreport c/r_2.kreport` give `r`, `r_2` and `r_2_3`, and no two inputs share a label. (MPA and Krona keep KrakenTools' naming by report file.)
 
 ### `combine-kreports`
 
@@ -211,7 +215,7 @@ krakenclip beta-diversity --input table.tsv --output beta.tsv --type tsv --cols 
 krakenclip beta-diversity --input *.bracken --output aitchison.tsv --metric aitchison --pseudocount 0.5
 ```
 
-Samples are labelled with their file names without the extension; a name already used by an earlier file gets `_<n>` added (its 1-based position), so `x/r.bracken y/r.bracken` give the labels `r` and `r_2`.
+Samples are named as in `abundance-matrix` (see [Sample names](#sample-names)).
 
 Samples are loaded in parallel; pairs are computed on the upper triangle.
 

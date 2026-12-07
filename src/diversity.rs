@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::io::Write;
-use std::path::Path;
 
 use rayon::prelude::*;
 
@@ -577,47 +576,9 @@ pub fn write_beta_matrix_with_precision(
     Ok(())
 }
 
-pub fn default_sample_name(path: &str, index: usize) -> String {
-    Path::new(path)
-        .file_stem()
-        .and_then(|name| name.to_str())
-        .map(|name| name.to_string())
-        .unwrap_or_else(|| format!("sample_{}", index + 1))
-}
-
-/// Default sample names for input paths: [`default_sample_name`], with `_<n>`
-/// (`n` is the 1-based position of the path) added to a name already taken
-/// by an earlier path, so every sample has its own label.
-pub fn default_sample_names<S: AsRef<str>>(paths: &[S]) -> Vec<String> {
-    let mut used = std::collections::HashSet::new();
-    paths
-        .iter()
-        .enumerate()
-        .map(|(index, path)| {
-            let mut name = default_sample_name(path.as_ref(), index);
-            while !used.insert(name.clone()) {
-                name = format!("{name}_{}", index + 1);
-            }
-            name
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn default_sample_names_are_unique() {
-        let names = default_sample_names(&["a/r.kreport", "b/r.kreport", "c/other.txt", "d/r.x"]);
-        assert_eq!(names, ["r", "r_2", "other", "r_4"]);
-        // A suffixed name that is already taken gets another suffix.
-        let names = default_sample_names(&["a/r", "b/r_2", "c/r"]);
-        assert_eq!(names, ["r", "r_2", "r_3"]);
-        let names = default_sample_names(&["a/r", "b/r", "c/r_2"]);
-        assert_eq!(names, ["r", "r_2", "r_2_3"]);
-        assert!(default_sample_names::<&str>(&[]).is_empty());
-    }
 
     #[test]
     fn shannon_of_even_two_species() {

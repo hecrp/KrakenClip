@@ -250,29 +250,51 @@ impl AbundanceMatrix {
     }
 }
 
-/// `(input path, sample name)` pairs: samples are named after the file stem
-/// (`sample_<n>` for stdin), with `_<n>` added to repeated names.
-pub fn sample_jobs<S: AsRef<str>>(inputs: &[S]) -> Vec<(String, String)> {
-    let mut used_sample_names = HashSet::new();
-    inputs
+/// Sample names for input paths: the file stem, `sample_<n>` for stdin (`-`)
+/// or a path without a UTF-8 stem (`n` is the 1-based position), and `_<n>`
+/// added to a name an earlier path already has, repeated until the name is
+/// free (`a/r b/r c/r_2` give `r`, `r_2`, `r_2_3`). Every command and the
+/// Python bindings name samples with this rule, so names are always unique.
+pub fn sample_names<S: AsRef<str>>(paths: &[S]) -> Vec<String> {
+    let mut used = HashSet::new();
+    paths
         .iter()
         .enumerate()
-        .map(|(index, file)| {
-            let file = file.as_ref();
-            let default_name = format!("sample_{}", index + 1);
-            let base_name = Path::new(file)
+        .map(|(index, path)| {
+            let path = path.as_ref();
+            let mut name = Path::new(path)
                 .file_stem()
                 .and_then(|name| name.to_str())
-                .filter(|_| file != STDIO_PATH)
-                .unwrap_or(&default_name);
-            let sample_name = if used_sample_names.insert(base_name.to_string()) {
-                base_name.to_string()
-            } else {
-                format!("{base_name}_{}", index + 1)
-            };
-            (file.to_string(), sample_name)
+                .filter(|_| path != STDIO_PATH)
+                .map_or_else(|| format!("sample_{}", index + 1), str::to_string);
+            while !used.insert(name.clone()) {
+                name = format!("{name}_{}", index + 1);
+            }
+            name
         })
         .collect()
+}
+
+/// `(input path, sample name)` pairs named by [`sample_names`].
+pub fn sample_jobs<S: AsRef<str>>(inputs: &[S]) -> Vec<(String, String)> {
+    inputs
+        .iter()
+        .map(|path| path.as_ref().to_string())
+        .zip(sample_names(inputs))
+        .collect()
+}
+
+/// Samples are told apart by name, and a repeated name would overwrite or
+/// merge two reports: refuse it.
+fn check_unique_names(jobs: &[(String, String)]) -> std::io::Result<()> {
+    let mut seen = HashSet::new();
+    match jobs.iter().find(|(_, name)| !seen.insert(name.as_str())) {
+        Some((_, name)) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("sample name '{name}' is used more than once"),
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Read the rows of the `(path, sample name)` reports in parallel, in order.
@@ -280,6 +302,7 @@ pub fn sample_jobs<S: AsRef<str>>(inputs: &[S]) -> Vec<(String, String)> {
 pub fn load_sample_rows(
     jobs: &[(String, String)],
 ) -> std::io::Result<Vec<(String, Vec<FlatTaxon>)>> {
+    check_unique_names(jobs)?;
     jobs.par_iter()
         .map(|(file, sample_name)| {
             let rows = krk_parser::collect_flat_taxons(file, None).map_err(|error| {
@@ -303,6 +326,7 @@ pub fn build_matrix(
     proportional: bool,
     include_unclassified: bool,
 ) -> std::io::Result<AbundanceMatrix> {
+    check_unique_names(jobs)?;
     let reports: std::io::Result<Vec<_>> = jobs
         .par_iter()
         .map(|(file, sample_name)| {
@@ -382,11 +406,49 @@ mod tests {
     }
 
     #[test]
-    fn sample_jobs_name_samples_like_the_cli() {
-        let jobs = sample_jobs(&["a/report.kreport", "b/report.kreport", "-", "c/x.txt.gz"]);
-        let names: Vec<&str> = jobs.iter().map(|(_, name)| name.as_str()).collect();
-        assert_eq!(names, ["report", "report_2", "sample_3", "x.txt"]);
-        assert_eq!(jobs[1].0, "b/report.kreport");
+    fn sample_names_are_unique_stems() {
+        let names = sample_names(&["a/r.kreport", "b/r.kreport", "-", "c/x.txt.gz", "d/r.x"]);
+        assert_eq!(names, ["r", "r_2", "sample_3", "x.txt", "r_5"]);
+        // A suffixed name that is already taken gets another suffix.
+        assert_eq!(
+            sample_names(&["a/r", "b/r", "c/r_2"]),
+            ["r", "r_2", "r_2_3"]
+        );
+        assert_eq!(sample_names(&["a/r", "b/r_2", "c/r"]), ["r", "r_2", "r_3"]);
+        // Stdin and paths without a stem are `sample_<n>`, even repeated.
+        assert_eq!(
+            sample_names(&["-", "/", "-"]),
+            ["sample_1", "sample_2", "sample_3"]
+        );
+        assert_eq!(
+            sample_names(&["a/sample_2", "-"]),
+            ["sample_2", "sample_2_2"]
+        );
+        assert!(sample_names::<&str>(&[]).is_empty());
+    }
+
+    #[test]
+    fn sample_jobs_pair_paths_with_names() {
+        let jobs = sample_jobs(&["a/report.kreport", "b/report.kreport"]);
+        assert_eq!(
+            jobs,
+            [
+                ("a/report.kreport".to_string(), "report".to_string()),
+                ("b/report.kreport".to_string(), "report_2".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn repeated_sample_names_are_refused() {
+        let jobs = [
+            ("a".to_string(), "x".to_string()),
+            ("b".to_string(), "x".to_string()),
+        ];
+        let error = load_sample_rows(&jobs).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("'x'"));
+        assert!(build_matrix(&jobs, "S", 0.0, true, false).is_err());
     }
 
     #[test]
