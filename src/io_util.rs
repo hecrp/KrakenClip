@@ -7,19 +7,23 @@
 //! Gzip work runs off the calling thread:
 //! - reading: a background thread decompresses into chunks, so inflating
 //!   overlaps with parsing;
-//! - writing: output is cut into 1 MiB jobs compressed in parallel on the
-//!   rayon pool and written in order. Each job is written as BGZF blocks
-//!   (the blocked gzip of htslib/SAMtools): gzip members of at most 64 KiB
-//!   that record their compressed size, followed at the end by BGZF's empty
-//!   EOF block. The result is a valid multi-member gzip stream (RFC 1952)
-//!   read by `gzip -d`, zlib and Python's `gzip`, and also a BGZF file that
-//!   `samtools faidx`, `bgzip -r` and `tabix` can index.
+//! - writing: output is cut into 1 MiB jobs compressed in parallel on a
+//!   thread pool of their own and written in order. The pool is separate
+//!   from rayon's global pool so that a writer running on a rayon worker
+//!   (a pipeline stage inside `rayon::join`) can wait for its jobs without
+//!   blocking them, and still compress in parallel. Each job is written as
+//!   BGZF blocks (the blocked gzip of htslib/SAMtools): gzip members of at
+//!   most 64 KiB that record their compressed size, followed at the end by
+//!   BGZF's empty EOF block. The result is a valid multi-member gzip stream
+//!   (RFC 1952) read by `gzip -d`, zlib and Python's `gzip`, and also a BGZF
+//!   file that `samtools faidx`, `bgzip -r` and `tabix` can index.
 
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::OnceLock;
 
 use flate2::read::MultiGzDecoder;
 use flate2::write::DeflateEncoder;
@@ -50,6 +54,20 @@ const BGZF_EOF: [u8; 28] = [
 /// Upper bound on blocks queued or being compressed at once.
 const MAX_BLOCKS_IN_FLIGHT: usize = 64;
 const OUTPUT_LEVEL: Compression = Compression::fast();
+
+/// The pool that compresses gzip output, one thread per core, created on
+/// first use. See the module docs for why it is not rayon's global pool.
+fn compression_pool() -> &'static rayon::ThreadPool {
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let threads = std::thread::available_parallelism().map_or(1, |count| count.get());
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|index| format!("gzip-{index}"))
+            .build()
+            .expect("failed to start the gzip compression threads")
+    })
+}
 
 /// Returns true when the path or file contents indicate gzip compression.
 pub fn is_gzip_path(path: &str) -> bool {
@@ -264,7 +282,8 @@ pub struct ParallelGzWriter<W: Write> {
 
 impl<W: Write> ParallelGzWriter<W> {
     pub fn new(inner: W, level: Compression) -> Self {
-        let max_pending = (rayon::current_num_threads() * 2).clamp(2, MAX_BLOCKS_IN_FLIGHT);
+        let max_pending =
+            (compression_pool().current_num_threads() * 2).clamp(2, MAX_BLOCKS_IN_FLIGHT);
         Self {
             inner: Some(inner),
             level,
@@ -319,17 +338,11 @@ impl<W: Write> ParallelGzWriter<W> {
         let data = std::mem::replace(&mut self.block, next);
         let level = self.level;
 
-        if rayon::current_thread_index().is_some() {
-            // Already on a rayon worker: compressing inline avoids blocking
-            // a worker on jobs queued behind it.
-            let (compressed, data) = compress_member(data, level)?;
-            self.write_member(&compressed)?;
-            self.recycle(data);
-            return Ok(());
-        }
-
+        // Always on the compression pool, even from a rayon worker: waiting
+        // for these jobs cannot block them, since they never run on the
+        // waiting thread's pool.
         let (result_tx, result_rx) = mpsc::sync_channel(1);
-        rayon::spawn(move || {
+        compression_pool().spawn(move || {
             let _ = result_tx.send(compress_member(data, level));
         });
         self.pending.push_back(result_rx);
@@ -599,6 +612,37 @@ mod tests {
             writer.finish().unwrap()
         };
         assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn parallel_gzip_from_a_busy_rayon_worker_does_not_stall() {
+        // A writer on the only worker of a pool waits for its jobs (at the
+        // latest in `finish`). Were the jobs queued on that pool, they could
+        // never run; on the compression pool they do, and the output is
+        // unchanged.
+        let data = sample(3 * WRITE_BLOCK + 9);
+        let expected = {
+            let mut writer = ParallelGzWriter::new(Vec::new(), OUTPUT_LEVEL);
+            writer.write_all(&data).unwrap();
+            writer.finish().unwrap()
+        };
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        let compressed = pool.install(|| {
+            let (compressed, ()) = rayon::join(
+                || {
+                    let mut writer = ParallelGzWriter::new(Vec::new(), OUTPUT_LEVEL);
+                    writer.write_all(&data).unwrap();
+                    writer.finish().unwrap()
+                },
+                || (),
+            );
+            compressed
+        });
+        assert_eq!(compressed, expected);
+        assert_eq!(gunzip(&compressed), data);
     }
 
     #[test]
