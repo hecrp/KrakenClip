@@ -131,12 +131,8 @@ pub fn filter_bracken(
             0.0
         };
     }
-    filtered.sort_by(|left, right| {
-        right
-            .new_est_reads
-            .cmp(&left.new_est_reads)
-            .then_with(|| left.taxonomy_id.cmp(&right.taxonomy_id))
-    });
+    // Stable, as filter_bracken.out.py's sort: ties keep their input order.
+    filtered.sort_by(|left, right| right.new_est_reads.cmp(&left.new_est_reads));
     filtered
 }
 
@@ -166,6 +162,25 @@ pub fn write_bracken_file(path: &str, records: &[BrackenRecord]) -> BrackenResul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ties_keep_their_input_order() {
+        let record = |taxonomy_id: u32, reads: u64| BrackenRecord {
+            name: format!("t{taxonomy_id}"),
+            taxonomy_id,
+            taxonomy_lvl: "S".into(),
+            kraken_assigned_reads: reads,
+            added_reads: 0,
+            new_est_reads: reads,
+            fraction_total_reads: 0.0,
+        };
+        let records = vec![record(30, 5), record(10, 5), record(20, 9), record(5, 5)];
+        let order: Vec<u32> = filter_bracken(&records, None, None)
+            .iter()
+            .map(|record| record.taxonomy_id)
+            .collect();
+        assert_eq!(order, [20, 30, 10, 5]);
+    }
 
     #[test]
     fn filters_and_renormalizes_fractions() {
