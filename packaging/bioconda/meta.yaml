@@ -1,0 +1,51 @@
+{% set name = "krakenclip" %}
+{% set version = "0.3.0" %}
+
+package:
+  name: {{ name }}
+  version: {{ version }}
+
+source:
+  url: https://github.com/hecrp/KrakenClip/archive/refs/tags/v{{ version }}.tar.gz
+  sha256: SHA256_OF_THE_TAG_TARBALL
+
+build:
+  number: 0
+  run_exports:
+    - {{ pin_subpackage(name, max_pin="x.x") }}
+
+requirements:
+  build:
+    - {{ compiler('rust') }}
+    # The bundled mimalloc allocator is C.
+    - {{ compiler('c') }}
+    - cargo-bundle-licenses
+
+test:
+  commands:
+    - krakenclip --version
+    - krakenclip --help
+    - krakenclip make-kreport --help
+
+about:
+  home: https://github.com/hecrp/KrakenClip
+  dev_url: https://github.com/hecrp/KrakenClip
+  license: MIT
+  license_family: MIT
+  license_file:
+    - LICENSE
+    - THIRDPARTY.yml
+  summary: Fast Rust implementation of KrakenTools for Kraken2, KrakenUniq and Bracken outputs.
+  description: |
+    KrakenClip reimplements the KrakenTools scripts (extract_kraken_reads,
+    kreport2mpa, kreport2krona, combine_kreports, combine_mpa, make_kreport,
+    make_ktaxonomy, filter_bracken, alpha and beta diversity) as one binary with
+    byte-identical outputs, and adds reclassification at a new confidence,
+    report filtering, abundance matrices (TSV, BIOM, long, CAMI) and BGZF I/O.
+
+extra:
+  recipe-maintainers:
+    - hecrp
+  additional-platforms:
+    - linux-aarch64
+    - osx-arm64
