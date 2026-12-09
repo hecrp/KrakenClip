@@ -1,0 +1,25 @@
+name: Security audit
+
+# New RustSec advisories are published independently of our pushes: check the
+# lockfile every week as well, not only when CI runs.
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    # On a schedule audit-check opens an issue per advisory found.
+    permissions:
+      contents: read
+      checks: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
