@@ -12,8 +12,8 @@ a recipe is added by pull request
 ([contributor guide](https://bioconda.github.io/contributor/index.html)).
 
 1. Push the `vX.Y.Z` tag, so that the release workflow publishes the release.
-2. Put the tarball's checksum in `meta.yaml` (replace
-   `SHA256_OF_THE_TAG_TARBALL`):
+2. Put the version and the tarball's checksum in `meta.yaml` (already done
+   for 0.3.0):
 
    ```bash
    curl -sL https://github.com/hecrp/KrakenClip/archive/refs/tags/v0.3.0.tar.gz | sha256sum

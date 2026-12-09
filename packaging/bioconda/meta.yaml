@@ -7,7 +7,7 @@ package:
 
 source:
   url: https://github.com/hecrp/KrakenClip/archive/refs/tags/v{{ version }}.tar.gz
-  sha256: SHA256_OF_THE_TAG_TARBALL
+  sha256: fa3ad08b6db1ae4e43757a99934cfa3141b494239263c84c4981f778b26789ba
 
 build:
   number: 0
