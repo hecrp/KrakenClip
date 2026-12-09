@@ -3,7 +3,9 @@
 //! Both work line by line on the report, like KrakenTools `kreport2mpa.py`,
 //! `combine_mpa.py` and `kreport2krona.py`, and produce the same output.
 
+use crate::hash::{FastMap, FastSet};
 use crate::io_util::open_buf_writer;
+use crate::par::for_each_in_order;
 use std::collections::HashMap;
 use std::io::Write;
 
@@ -282,77 +284,142 @@ pub fn write_mpa(
         return writer.finish();
     }
 
-    write!(writer, "#Classification")?;
-    for (name, _) in samples {
-        write!(writer, "\t{name}")?;
+    let mut combined = MpaCombiner::default();
+    for (_, rows) in samples {
+        combined.add_sample(mpa_rows(rows, options));
     }
-    writeln!(writer)?;
-
-    let per_sample: Vec<Vec<MpaRow>> = samples
-        .iter()
-        .map(|(_, rows)| mpa_rows(rows, options))
-        .collect();
-    for (path, values) in combine_mpa(&per_sample) {
-        write!(writer, "{path}")?;
-        for value in values {
-            write!(writer, "\t{}", value.unwrap_or("0"))?;
-        }
-        writeln!(writer)?;
-    }
+    let names: Vec<&str> = samples.iter().map(|(name, _)| name.as_str()).collect();
+    combined.write(&mut writer, &names)?;
     writer.finish()
 }
 
-/// Merge per-sample MPA rows following `combine_mpa.py`: lineages are
+/// [`write_mpa`] for report files, named by their file names. Reports are
+/// read in parallel a batch at a time and merged as they come, so only one
+/// batch of reports is in memory at once.
+pub fn write_mpa_files(
+    files: &[String],
+    output_file: &str,
+    options: LineageOptions,
+) -> std::io::Result<()> {
+    let read = |file: &String| {
+        crate::krk_parser::collect_flat_taxons(file, None).map_err(|error| {
+            std::io::Error::new(
+                error.kind(),
+                format!("Error parsing Kraken2 report file '{file}': {error}"),
+            )
+        })
+    };
+    let names: Vec<&str> = files
+        .iter()
+        .map(|file| {
+            std::path::Path::new(file)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(file)
+        })
+        .collect();
+    if let [file] = files {
+        let samples = [(names[0].to_string(), read(file)?)];
+        return write_mpa(&samples, output_file, options);
+    }
+    let mut writer = open_buf_writer(output_file)?;
+    let mut combined = MpaCombiner::default();
+    for_each_in_order(
+        files,
+        |file| read(file).map(|rows| mpa_rows(&rows, options)),
+        |rows| {
+            combined.add_sample(rows);
+            Ok(())
+        },
+    )?;
+    combined.write(&mut writer, &names)?;
+    writer.finish()
+}
+
+/// Per-sample MPA rows merged following `combine_mpa.py`: lineages are
 /// attached to their most specific known ancestor, top-level lineages keep
 /// their first-seen order, and children are written depth-first in reverse
-/// order of first appearance.
-fn combine_mpa(samples: &[Vec<MpaRow>]) -> Vec<(&str, Vec<Option<&str>>)> {
-    let mut values: HashMap<&str, Vec<Option<&str>>> = HashMap::new();
-    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
-    let mut top_level: Vec<&str> = Vec::new();
+/// order of first appearance. Samples are added one at a time, in order.
+#[derive(Default)]
+struct MpaCombiner {
+    ids: FastMap<Box<str>, u32>,
+    paths: Vec<Box<str>>,
+    /// Per lineage, its values as (sample, value), by sample.
+    cells: Vec<Vec<(u32, Box<str>)>>,
+    children: Vec<Vec<u32>>,
+    edges: FastSet<(u32, u32)>,
+    top_level: Vec<u32>,
+    samples: u32,
+}
 
-    for (sample, rows) in samples.iter().enumerate() {
+impl MpaCombiner {
+    fn add_sample(&mut self, rows: Vec<MpaRow>) {
+        let sample = self.samples;
+        self.samples += 1;
         for row in rows {
             let path = row.path.as_str();
-            let mut parent = None;
-            for (position, _) in path.match_indices('|') {
-                let prefix = &path[..position];
-                if values.contains_key(prefix) {
-                    parent = Some(prefix);
+            let parent = path
+                .match_indices('|')
+                .filter_map(|(position, _)| self.ids.get(&path[..position]).copied())
+                .next_back();
+            let (id, new) = match self.ids.get(path) {
+                Some(&id) => (id, false),
+                None => {
+                    let id = self.paths.len() as u32;
+                    self.ids.insert(path.into(), id);
+                    self.paths.push(path.into());
+                    self.cells.push(Vec::new());
+                    self.children.push(Vec::new());
+                    (id, true)
                 }
-            }
+            };
             match parent {
                 Some(parent) => {
-                    let list = children.entry(parent).or_default();
-                    if !list.contains(&path) {
-                        list.push(path);
+                    if self.edges.insert((parent, id)) {
+                        self.children[parent as usize].push(id);
                     }
                 }
-                None => {
-                    if !values.contains_key(path) {
-                        top_level.push(path);
-                    }
-                }
+                None if new => self.top_level.push(id),
+                None => {}
             }
-            values
-                .entry(path)
-                .or_insert_with(|| vec![None; samples.len()])[sample] = Some(row.value.as_str());
+            let cells = &mut self.cells[id as usize];
+            let value = row.value.into_boxed_str();
+            match cells.last_mut() {
+                Some(last) if last.0 == sample => last.1 = value,
+                _ => cells.push((sample, value)),
+            }
         }
     }
 
-    let mut output = Vec::with_capacity(values.len());
-    let mut queue: std::collections::VecDeque<&str> = top_level.into_iter().collect();
-    while let Some(path) = queue.pop_front() {
-        if let Some(list) = children.get(path) {
-            for child in list {
+    fn write<W: Write>(&self, writer: &mut W, names: &[&str]) -> std::io::Result<()> {
+        let mut line = Vec::new();
+        line.extend_from_slice(b"#Classification");
+        for name in names {
+            line.push(b'\t');
+            line.extend_from_slice(name.as_bytes());
+        }
+        line.push(b'\n');
+        writer.write_all(&line)?;
+        let mut queue: std::collections::VecDeque<u32> = self.top_level.iter().copied().collect();
+        while let Some(id) = queue.pop_front() {
+            for &child in &self.children[id as usize] {
                 queue.push_front(child);
             }
+            line.clear();
+            line.extend_from_slice(self.paths[id as usize].as_bytes());
+            let mut cells = self.cells[id as usize].iter().peekable();
+            for sample in 0..self.samples {
+                line.push(b'\t');
+                match cells.next_if(|cell| cell.0 == sample) {
+                    Some((_, value)) => line.extend_from_slice(value.as_bytes()),
+                    None => line.push(b'0'),
+                }
+            }
+            line.push(b'\n');
+            writer.write_all(&line)?;
         }
-        if let Some(row_values) = values.get(path) {
-            output.push((path, row_values.clone()));
-        }
+        Ok(())
     }
-    output
 }
 
 #[cfg(test)]

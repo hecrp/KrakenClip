@@ -27,7 +27,6 @@ use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::io::{BufWriter, Write};
-use std::path::Path;
 use std::time::Instant;
 
 #[derive(Parser)]
@@ -746,35 +745,22 @@ fn run_lineage_export(
                 .into(),
         );
     }
-    let parsed: Result<Vec<_>, String> = args
-        .input
-        .par_iter()
-        .map(|file| {
-            let rows = krk_parser::collect_flat_taxons(file, None)
-                .map_err(|error| format!("Error parsing Kraken2 report file '{file}': {error}"))?;
-            let name = Path::new(file)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or(file)
-                .to_string();
-            Ok((name, rows))
-        })
-        .collect();
-    let samples = parsed?;
-
     if args.format == "mpa" {
-        lineage::write_mpa(&samples, &args.output, options)?;
+        lineage::write_mpa_files(&args.input, &args.output, options)?;
         eprintln!(
             "MPA format output successfully generated in: {}",
             args.output
         );
-    } else {
-        lineage::write_krona_file(&samples[0].1, &args.output, options)?;
-        eprintln!(
-            "Krona format output successfully generated in: {}",
-            args.output
-        );
+        return Ok(());
     }
+    let file = &args.input[0];
+    let rows = krk_parser::collect_flat_taxons(file, None)
+        .map_err(|error| format!("Error parsing Kraken2 report file '{file}': {error}"))?;
+    lineage::write_krona_file(&rows, &args.output, options)?;
+    eprintln!(
+        "Krona format output successfully generated in: {}",
+        args.output
+    );
     Ok(())
 }
 
