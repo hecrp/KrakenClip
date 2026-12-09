@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="498" viewBox="0 0 820 498" role="img" aria-labelledby="title desc">
+<title id="title">Wall time: KrakenTools vs KrakenClip</title><desc id="desc">Median of the repetitions, Apple M4 Pro; log scale</desc>
+<style>
+.surface{fill:#ffffff}.t1{fill:#191919}.t2{fill:#666666}
+.grid{stroke:#e7e7e7}.base{stroke:#c2c2c2}.ring{stroke:#ffffff}
+.link{stroke:#c2c2c2}
+.current{fill:#257de0}.krakentools{fill:#f47230}.previous{fill:#00b894}
+@media (prefers-color-scheme: dark){
+.surface{fill:#191919}.t1{fill:#efefef}.t2{fill:#9c9c9c}
+.grid{stroke:#303030}.base{stroke:#474747}.ring{stroke:#191919}
+.link{stroke:#474747}
+.current{fill:#338ced}.krakentools{fill:#e76624}.previous{fill:#00a888}}
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+</style>
+<rect class="surface" width="820" height="498" rx="8"/>
+<text class="t1" x="20" y="30" font-size="16" font-weight="600">Wall time: KrakenTools vs KrakenClip</text>
+<text class="t2" x="20" y="50" font-size="12">Median of the repetitions, Apple M4 Pro; log scale</text>
+<circle class="krakentools" cx="25" cy="70" r="5"/>
+<text class="t2" x="35" y="74" font-size="12">KrakenTools</text>
+<circle class="current" cx="132" cy="70" r="5"/>
+<text class="t2" x="142" y="74" font-size="12">KrakenClip 4fa2517</text>
+<line class="grid" x1="332.6" x2="332.6" y1="86" y2="452" stroke-width="1"/>
+<text class="t2" x="332.6" y="470" font-size="11" text-anchor="middle">1 ms</text>
+<line class="grid" x1="422.7" x2="422.7" y1="86" y2="452" stroke-width="1"/>
+<text class="t2" x="422.7" y="470" font-size="11" text-anchor="middle">10 ms</text>
+<line class="grid" x1="512.8" x2="512.8" y1="86" y2="452" stroke-width="1"/>
+<text class="t2" x="512.8" y="470" font-size="11" text-anchor="middle">100 ms</text>
+<line class="grid" x1="602.9" x2="602.9" y1="86" y2="452" stroke-width="1"/>
+<text class="t2" x="602.9" y="470" font-size="11" text-anchor="middle">1 s</text>
+<line class="grid" x1="693.0" x2="693.0" y1="86" y2="452" stroke-width="1"/>
+<text class="t2" x="693.0" y="470" font-size="11" text-anchor="middle">10 s</text>
+<line class="base" x1="320" x2="750" y1="452" y2="452" stroke-width="1"/>
+<text class="t1" x="250" y="111.0" font-size="12" text-anchor="end">make-ktaxonomy</text>
+<line class="link" x1="562.2" x2="680.5" y1="107.0" y2="107.0" stroke-width="2"/>
+<circle class="current ring" cx="562.2" cy="107.0" r="5.5" stroke-width="2"><title>make-ktaxonomy, KrakenClip 4fa2517: 353 ms</title></circle>
+<circle class="krakentools ring" cx="680.5" cy="107.0" r="5.5" stroke-width="2"><title>make-ktaxonomy, KrakenTools: 7.26 s</title></circle>
+<text class="t1" x="552.2" y="111.0" font-size="11" text-anchor="end">353 ms</text>
+<text class="t1" x="690.5" y="111.0" font-size="11" text-anchor="start">7.26 s</text>
+<text class="t1" x="250" y="141.0" font-size="12" text-anchor="end">make-kreport</text>
+<line class="link" x1="521.4" x2="654.8" y1="137.0" y2="137.0" stroke-width="2"/>
+<circle class="current ring" cx="521.4" cy="137.0" r="5.5" stroke-width="2"><title>make-kreport, KrakenClip 4fa2517: 125 ms</title></circle>
+<circle class="krakentools ring" cx="654.8" cy="137.0" r="5.5" stroke-width="2"><title>make-kreport, KrakenTools: 3.76 s</title></circle>
+<text class="t1" x="511.4" y="141.0" font-size="11" text-anchor="end">125 ms</text>
+<text class="t1" x="664.8" y="141.0" font-size="11" text-anchor="start">3.76 s</text>
+<text class="t1" x="250" y="171.0" font-size="12" text-anchor="end">make-kreport --use-read-len</text>
+<line class="link" x1="522.2" x2="668.5" y1="167.0" y2="167.0" stroke-width="2"/>
+<circle class="current ring" cx="522.2" cy="167.0" r="5.5" stroke-width="2"><title>make-kreport --use-read-len, KrakenClip 4fa2517: 127 ms</title></circle>
+<circle class="krakentools ring" cx="668.5" cy="167.0" r="5.5" stroke-width="2"><title>make-kreport --use-read-len, KrakenTools: 5.35 s</title></circle>
+<text class="t1" x="512.2" y="171.0" font-size="11" text-anchor="end">127 ms</text>
+<text class="t1" x="678.5" y="171.0" font-size="11" text-anchor="start">5.35 s</text>
+<text class="t1" x="250" y="201.0" font-size="12" text-anchor="end">extract, paired gzip FASTQ</text>
+<line class="link" x1="550.9" x2="670.1" y1="197.0" y2="197.0" stroke-width="2"/>
+<circle class="current ring" cx="550.9" cy="197.0" r="5.5" stroke-width="2"><title>extract, paired gzip FASTQ, KrakenClip 4fa2517: 265 ms</title></circle>
+<circle class="krakentools ring" cx="670.1" cy="197.0" r="5.5" stroke-width="2"><title>extract, paired gzip FASTQ, KrakenTools: 5.57 s</title></circle>
+<text class="t1" x="540.9" y="201.0" font-size="11" text-anchor="end">265 ms</text>
+<text class="t1" x="680.1" y="201.0" font-size="11" text-anchor="start">5.57 s</text>
+<text class="t1" x="250" y="231.0" font-size="12" text-anchor="end">extract, paired FASTQ</text>
+<line class="link" x1="536.6" x2="663.9" y1="227.0" y2="227.0" stroke-width="2"/>
+<circle class="current ring" cx="536.6" cy="227.0" r="5.5" stroke-width="2"><title>extract, paired FASTQ, KrakenClip 4fa2517: 184 ms</title></circle>
+<circle class="krakentools ring" cx="663.9" cy="227.0" r="5.5" stroke-width="2"><title>extract, paired FASTQ, KrakenTools: 4.75 s</title></circle>
+<text class="t1" x="526.6" y="231.0" font-size="11" text-anchor="end">184 ms</text>
+<text class="t1" x="673.9" y="231.0" font-size="11" text-anchor="start">4.75 s</text>
+<text class="t1" x="250" y="261.0" font-size="12" text-anchor="end">combine-kreports, 200 reports</text>
+<line class="link" x1="534.7" x2="664.8" y1="257.0" y2="257.0" stroke-width="2"/>
+<circle class="current ring" cx="534.7" cy="257.0" r="5.5" stroke-width="2"><title>combine-kreports, 200 reports, KrakenClip 4fa2517: 175 ms</title></circle>
+<circle class="krakentools ring" cx="664.8" cy="257.0" r="5.5" stroke-width="2"><title>combine-kreports, 200 reports, KrakenTools: 4.87 s</title></circle>
+<text class="t1" x="524.7" y="261.0" font-size="11" text-anchor="end">175 ms</text>
+<text class="t1" x="674.8" y="261.0" font-size="11" text-anchor="start">4.87 s</text>
+<text class="t1" x="250" y="291.0" font-size="12" text-anchor="end">MPA merge, 200 reports</text>
+<line class="link" x1="546.8" x2="695.8" y1="287.0" y2="287.0" stroke-width="2"/>
+<circle class="current ring" cx="546.8" cy="287.0" r="5.5" stroke-width="2"><title>MPA merge, 200 reports, KrakenClip 4fa2517: 238 ms</title></circle>
+<circle class="krakentools ring" cx="695.8" cy="287.0" r="5.5" stroke-width="2"><title>MPA merge, 200 reports, KrakenTools: 10.7 s</title></circle>
+<text class="t1" x="536.8" y="291.0" font-size="11" text-anchor="end">238 ms</text>
+<text class="t1" x="705.8" y="291.0" font-size="11" text-anchor="start">10.7 s</text>
+<text class="t1" x="250" y="321.0" font-size="12" text-anchor="end">beta diversity, 200 samples</text>
+<line class="link" x1="482.0" x2="649.7" y1="317.0" y2="317.0" stroke-width="2"/>
+<circle class="current ring" cx="482.0" cy="317.0" r="5.5" stroke-width="2"><title>beta diversity, 200 samples, KrakenClip 4fa2517: 45.5 ms</title></circle>
+<circle class="krakentools ring" cx="649.7" cy="317.0" r="5.5" stroke-width="2"><title>beta diversity, 200 samples, KrakenTools: 3.31 s</title></circle>
+<text class="t1" x="472.0" y="321.0" font-size="11" text-anchor="end">45.5 ms</text>
+<text class="t1" x="659.7" y="321.0" font-size="11" text-anchor="start">3.31 s</text>
+<text class="t1" x="250" y="351.0" font-size="12" text-anchor="end">MPA export</text>
+<line class="link" x1="403.3" x2="481.5" y1="347.0" y2="347.0" stroke-width="2"/>
+<circle class="current ring" cx="403.3" cy="347.0" r="5.5" stroke-width="2"><title>MPA export, KrakenClip 4fa2517: 6.1 ms</title></circle>
+<circle class="krakentools ring" cx="481.5" cy="347.0" r="5.5" stroke-width="2"><title>MPA export, KrakenTools: 44.9 ms</title></circle>
+<text class="t1" x="393.3" y="351.0" font-size="11" text-anchor="end">6.1 ms</text>
+<text class="t1" x="491.5" y="351.0" font-size="11" text-anchor="start">44.9 ms</text>
+<text class="t1" x="250" y="381.0" font-size="12" text-anchor="end">Krona export</text>
+<line class="link" x1="414.9" x2="487.8" y1="377.0" y2="377.0" stroke-width="2"/>
+<circle class="current ring" cx="414.9" cy="377.0" r="5.5" stroke-width="2"><title>Krona export, KrakenClip 4fa2517: 8.2 ms</title></circle>
+<circle class="krakentools ring" cx="487.8" cy="377.0" r="5.5" stroke-width="2"><title>Krona export, KrakenTools: 52.8 ms</title></circle>
+<text class="t1" x="404.9" y="381.0" font-size="11" text-anchor="end">8.2 ms</text>
+<text class="t1" x="497.8" y="381.0" font-size="11" text-anchor="start">52.8 ms</text>
+<text class="t1" x="250" y="411.0" font-size="12" text-anchor="end">filter Bracken</text>
+<line class="link" x1="381.6" x2="453.0" y1="407.0" y2="407.0" stroke-width="2"/>
+<circle class="current ring" cx="381.6" cy="407.0" r="5.5" stroke-width="2"><title>filter Bracken, KrakenClip 4fa2517: 3.5 ms</title></circle>
+<circle class="krakentools ring" cx="453.0" cy="407.0" r="5.5" stroke-width="2"><title>filter Bracken, KrakenTools: 21.7 ms</title></circle>
+<text class="t1" x="371.6" y="411.0" font-size="11" text-anchor="end">3.5 ms</text>
+<text class="t1" x="463.0" y="411.0" font-size="11" text-anchor="start">21.7 ms</text>
+<text class="t1" x="250" y="441.0" font-size="12" text-anchor="end">alpha diversity (Shannon)</text>
+<line class="link" x1="374.2" x2="443.9" y1="437.0" y2="437.0" stroke-width="2"/>
+<circle class="current ring" cx="374.2" cy="437.0" r="5.5" stroke-width="2"><title>alpha diversity (Shannon), KrakenClip 4fa2517: 2.9 ms</title></circle>
+<circle class="krakentools ring" cx="443.9" cy="437.0" r="5.5" stroke-width="2"><title>alpha diversity (Shannon), KrakenTools: 17.2 ms</title></circle>
+<text class="t1" x="364.2" y="441.0" font-size="11" text-anchor="end">2.9 ms</text>
+<text class="t1" x="453.9" y="441.0" font-size="11" text-anchor="start">17.2 ms</text>
+</svg>

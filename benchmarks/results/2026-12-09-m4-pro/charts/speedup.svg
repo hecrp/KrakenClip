@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="498" viewBox="0 0 820 498" role="img" aria-labelledby="title desc">
+<title id="title">KrakenClip speedup over KrakenTools</title><desc id="desc">Median wall time of KrakenTools ÷ KrakenClip 4fa2517, Apple M4 Pro; log scale</desc>
+<style>
+.surface{fill:#ffffff}.t1{fill:#191919}.t2{fill:#666666}
+.grid{stroke:#e7e7e7}.base{stroke:#c2c2c2}.ring{stroke:#ffffff}
+.link{stroke:#c2c2c2}
+.current{fill:#257de0}.krakentools{fill:#f47230}.previous{fill:#00b894}
+@media (prefers-color-scheme: dark){
+.surface{fill:#191919}.t1{fill:#efefef}.t2{fill:#9c9c9c}
+.grid{stroke:#303030}.base{stroke:#474747}.ring{stroke:#191919}
+.link{stroke:#474747}
+.current{fill:#338ced}.krakentools{fill:#e76624}.previous{fill:#00a888}}
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+</style>
+<rect class="surface" width="820" height="498" rx="8"/>
+<text class="t1" x="20" y="30" font-size="16" font-weight="600">KrakenClip speedup over KrakenTools</text>
+<text class="t2" x="20" y="50" font-size="12">Median wall time of KrakenTools ÷ KrakenClip 4fa2517, Apple M4 Pro; log scale</text>
+<line class="grid" x1="320.0" x2="320.0" y1="86" y2="452" stroke-width="1"/>
+<text class="t2" x="320.0" y="470" font-size="11" text-anchor="middle">1×</text>
+<line class="grid" x1="523.2" x2="523.2" y1="86" y2="452" stroke-width="1"/>
+<text class="t2" x="523.2" y="470" font-size="11" text-anchor="middle">10×</text>
+<line class="grid" x1="726.3" x2="726.3" y1="86" y2="452" stroke-width="1"/>
+<text class="t2" x="726.3" y="470" font-size="11" text-anchor="middle">100×</text>
+<line class="base" x1="320" x2="750" y1="452" y2="452" stroke-width="1"/>
+<text class="t1" x="250" y="111.0" font-size="12" text-anchor="end">beta diversity, 200 samples</text>
+<path class="current" d="M320.0,100.0 H694.1 Q698.1,100.0 698.1,104.0 V110.0 Q698.1,114.0 694.1,114.0 H320.0 Z"><title>beta diversity, 200 samples: 72.7× faster</title></path>
+<text class="t1" x="706.1" y="111.0" font-size="11" text-anchor="start">72.7×</text>
+<text class="t1" x="250" y="141.0" font-size="12" text-anchor="end">MPA merge, 200 reports</text>
+<path class="current" d="M320.0,130.0 H651.8 Q655.8,130.0 655.8,134.0 V140.0 Q655.8,144.0 651.8,144.0 H320.0 Z"><title>MPA merge, 200 reports: 45.0× faster</title></path>
+<text class="t1" x="663.8" y="141.0" font-size="11" text-anchor="start">45.0×</text>
+<text class="t1" x="250" y="171.0" font-size="12" text-anchor="end">make-kreport --use-read-len</text>
+<path class="current" d="M320.0,160.0 H645.8 Q649.8,160.0 649.8,164.0 V170.0 Q649.8,174.0 645.8,174.0 H320.0 Z"><title>make-kreport --use-read-len: 42.0× faster</title></path>
+<text class="t1" x="657.8" y="171.0" font-size="11" text-anchor="start">42.0×</text>
+<text class="t1" x="250" y="201.0" font-size="12" text-anchor="end">make-kreport</text>
+<path class="current" d="M320.0,190.0 H616.7 Q620.7,190.0 620.7,194.0 V200.0 Q620.7,204.0 616.7,204.0 H320.0 Z"><title>make-kreport: 30.2× faster</title></path>
+<text class="t1" x="628.7" y="201.0" font-size="11" text-anchor="start">30.2×</text>
+<text class="t1" x="250" y="231.0" font-size="12" text-anchor="end">combine-kreports, 200 reports</text>
+<path class="current" d="M320.0,220.0 H609.4 Q613.4,220.0 613.4,224.0 V230.0 Q613.4,234.0 609.4,234.0 H320.0 Z"><title>combine-kreports, 200 reports: 27.8× faster</title></path>
+<text class="t1" x="621.4" y="231.0" font-size="11" text-anchor="start">27.8×</text>
+<text class="t1" x="250" y="261.0" font-size="12" text-anchor="end">extract, paired FASTQ</text>
+<path class="current" d="M320.0,250.0 H602.9 Q606.9,250.0 606.9,254.0 V260.0 Q606.9,264.0 602.9,264.0 H320.0 Z"><title>extract, paired FASTQ: 25.8× faster</title></path>
+<text class="t1" x="614.9" y="261.0" font-size="11" text-anchor="start">25.8×</text>
+<text class="t1" x="250" y="291.0" font-size="12" text-anchor="end">extract, paired gzip FASTQ</text>
+<path class="current" d="M320.0,280.0 H584.8 Q588.8,280.0 588.8,284.0 V290.0 Q588.8,294.0 584.8,294.0 H320.0 Z"><title>extract, paired gzip FASTQ: 21.0× faster</title></path>
+<text class="t1" x="596.8" y="291.0" font-size="11" text-anchor="start">21.0×</text>
+<text class="t1" x="250" y="321.0" font-size="12" text-anchor="end">make-ktaxonomy</text>
+<path class="current" d="M320.0,310.0 H582.7 Q586.7,310.0 586.7,314.0 V320.0 Q586.7,324.0 582.7,324.0 H320.0 Z"><title>make-ktaxonomy: 20.5× faster</title></path>
+<text class="t1" x="594.7" y="321.0" font-size="11" text-anchor="start">20.5×</text>
+<text class="t1" x="250" y="351.0" font-size="12" text-anchor="end">MPA export</text>
+<path class="current" d="M320.0,340.0 H492.1 Q496.1,340.0 496.1,344.0 V350.0 Q496.1,354.0 492.1,354.0 H320.0 Z"><title>MPA export: 7.4× faster</title></path>
+<text class="t1" x="504.1" y="351.0" font-size="11" text-anchor="start">7.4×</text>
+<text class="t1" x="250" y="381.0" font-size="12" text-anchor="end">Krona export</text>
+<path class="current" d="M320.0,370.0 H480.3 Q484.3,370.0 484.3,374.0 V380.0 Q484.3,384.0 480.3,384.0 H320.0 Z"><title>Krona export: 6.4× faster</title></path>
+<text class="t1" x="492.3" y="381.0" font-size="11" text-anchor="start">6.4×</text>
+<text class="t1" x="250" y="411.0" font-size="12" text-anchor="end">filter Bracken</text>
+<path class="current" d="M320.0,400.0 H477.0 Q481.0,400.0 481.0,404.0 V410.0 Q481.0,414.0 477.0,414.0 H320.0 Z"><title>filter Bracken: 6.2× faster</title></path>
+<text class="t1" x="489.0" y="411.0" font-size="11" text-anchor="start">6.2×</text>
+<text class="t1" x="250" y="441.0" font-size="12" text-anchor="end">alpha diversity (Shannon)</text>
+<path class="current" d="M320.0,430.0 H473.1 Q477.1,430.0 477.1,434.0 V440.0 Q477.1,444.0 473.1,444.0 H320.0 Z"><title>alpha diversity (Shannon): 5.9× faster</title></path>
+<text class="t1" x="485.1" y="441.0" font-size="11" text-anchor="start">5.9×</text>
+</svg>

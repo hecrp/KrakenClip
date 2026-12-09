@@ -324,7 +324,7 @@ cargo bench --bench pipeline_benchmark -- --quick
 
 Benchmarks cover report parsing, extract, abundance/BIOM, MPA/Krona lineage export, Bracken filter/alpha, beta diversity, combine-kreports, make-kreport, and reclassify.
 
-End-to-end timings and peak memory against the KrakenTools scripts, with the scripts that produce them and CSV files for charts, are in [`benchmarks/krakentools-comparison`](benchmarks/krakentools-comparison/README.md). On an Apple M4 Pro, KrakenClip is 20–45× faster on the large inputs (`make_ktaxonomy`, `make_kreport`, `extract_kraken_reads`, `combine_kreports`, `combine_mpa`) and 73× on beta diversity of 200 samples.
+End-to-end timings and peak memory against the KrakenTools scripts, with the scripts that produce them and CSV files for charts, are in [`benchmarks/`](benchmarks/README.md), with tables and charts per run in [`benchmarks/results/`](benchmarks/results/README.md). On an Apple M4 Pro, KrakenClip is 20–45× faster on the large inputs (`make_ktaxonomy`, `make_kreport`, `extract_kraken_reads`, `combine_kreports`, `combine_mpa`) and 73× on beta diversity of 200 samples.
 
 ## Library usage
 

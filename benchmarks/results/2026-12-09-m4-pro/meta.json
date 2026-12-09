@@ -26,7 +26,10 @@
     "rust": "rustc 1.85.0, cargo build --release --locked"
   },
   "method": {
-    "repetitions": {"krakenclip": 7, "krakentools": 3},
+    "repetitions": {
+      "krakenclip": 7,
+      "krakentools": 3
+    },
     "warmup": "one untimed run of each KrakenClip binary per case (page cache)",
     "order": "implementations interleaved within each repetition",
     "wall_s": "time.perf_counter around the child process",
@@ -45,5 +48,12 @@
     "reads_R1.fq / reads_R2.fq": "1,000,000 reads each, 319 MB (gzip copies 52 MB)",
     "samples": "200 reports (50,000 reads each, 1,500-species false-positive tail) and 200 Bracken tables",
     "extract target": "the largest genus of reads.kreport (taxid 79887) with --include-children"
-  }
+  },
+  "notes": [
+    "Below about 0.1 s the KrakenTools time is mostly Python start-up, so those speedups (6-7x) understate the per-record difference.",
+    "make-kreport uses more memory than make_kreport.py (164-176 MB vs 64 MB): each thread counts its own 4 MB ranges of the file before the counts are merged.",
+    "The MPA merge runs one kreport2mpa.py process per report, so its KrakenTools peak memory is that of one process, not of the 200 reports together.",
+    "Plain reclassify writes a Kraken output as large as its input and is bound by the disk: its runs spread from 1.2 s to 3.4 s for both commits, so its medians are noise.",
+    "A single-member gzip file can only be inflated on one thread (1.97 s); BGZF input, from bgzip or KrakenClip's own .gz output, is inflated on all cores (0.36 s)."
+  ]
 }

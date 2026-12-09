@@ -1,0 +1,153 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="738" viewBox="0 0 820 738" role="img" aria-labelledby="title desc">
+<title id="title">KrakenClip versions</title><desc id="desc">Median wall time, Apple M4 Pro; log scale</desc>
+<style>
+.surface{fill:#ffffff}.t1{fill:#191919}.t2{fill:#666666}
+.grid{stroke:#e7e7e7}.base{stroke:#c2c2c2}.ring{stroke:#ffffff}
+.link{stroke:#c2c2c2}
+.current{fill:#257de0}.krakentools{fill:#f47230}.previous{fill:#00b894}
+@media (prefers-color-scheme: dark){
+.surface{fill:#191919}.t1{fill:#efefef}.t2{fill:#9c9c9c}
+.grid{stroke:#303030}.base{stroke:#474747}.ring{stroke:#191919}
+.link{stroke:#474747}
+.current{fill:#338ced}.krakentools{fill:#e76624}.previous{fill:#00a888}}
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+</style>
+<rect class="surface" width="820" height="738" rx="8"/>
+<text class="t1" x="20" y="30" font-size="16" font-weight="600">KrakenClip versions</text>
+<text class="t2" x="20" y="50" font-size="12">Median wall time, Apple M4 Pro; log scale</text>
+<circle class="previous" cx="25" cy="70" r="5"/>
+<text class="t2" x="35" y="74" font-size="12">KrakenClip 8de4b5c</text>
+<circle class="current" cx="181" cy="70" r="5"/>
+<text class="t2" x="191" y="74" font-size="12">KrakenClip 4fa2517</text>
+<line class="grid" x1="333.4" x2="333.4" y1="86" y2="692" stroke-width="1"/>
+<text class="t2" x="333.4" y="710" font-size="11" text-anchor="middle">1 ms</text>
+<line class="grid" x1="429.2" x2="429.2" y1="86" y2="692" stroke-width="1"/>
+<text class="t2" x="429.2" y="710" font-size="11" text-anchor="middle">10 ms</text>
+<line class="grid" x1="524.9" x2="524.9" y1="86" y2="692" stroke-width="1"/>
+<text class="t2" x="524.9" y="710" font-size="11" text-anchor="middle">100 ms</text>
+<line class="grid" x1="620.7" x2="620.7" y1="86" y2="692" stroke-width="1"/>
+<text class="t2" x="620.7" y="710" font-size="11" text-anchor="middle">1 s</text>
+<line class="grid" x1="716.5" x2="716.5" y1="86" y2="692" stroke-width="1"/>
+<text class="t2" x="716.5" y="710" font-size="11" text-anchor="middle">10 s</text>
+<line class="base" x1="320" x2="750" y1="692" y2="692" stroke-width="1"/>
+<text class="t1" x="250" y="111.0" font-size="12" text-anchor="end">make-ktaxonomy</text>
+<line class="link" x1="577.5" x2="623.4" y1="107.0" y2="107.0" stroke-width="2"/>
+<circle class="current ring" cx="577.5" cy="107.0" r="5.5" stroke-width="2"><title>make-ktaxonomy, 4fa2517: 353 ms</title></circle>
+<circle class="previous ring" cx="623.4" cy="107.0" r="5.5" stroke-width="2"><title>make-ktaxonomy, 8de4b5c: 1.07 s</title></circle>
+<text class="t1" x="567.5" y="111.0" font-size="11" text-anchor="end">353 ms</text>
+<text class="t1" x="633.4" y="111.0" font-size="11" text-anchor="start">1.07 s</text>
+<text class="t1" x="250" y="141.0" font-size="12" text-anchor="end">make-kreport</text>
+<line class="link" x1="534.1" x2="583.4" y1="137.0" y2="137.0" stroke-width="2"/>
+<circle class="current ring" cx="534.1" cy="137.0" r="5.5" stroke-width="2"><title>make-kreport, 4fa2517: 125 ms</title></circle>
+<circle class="previous ring" cx="583.4" cy="137.0" r="5.5" stroke-width="2"><title>make-kreport, 8de4b5c: 407 ms</title></circle>
+<text class="t1" x="524.1" y="141.0" font-size="11" text-anchor="end">125 ms</text>
+<text class="t1" x="593.4" y="141.0" font-size="11" text-anchor="start">407 ms</text>
+<text class="t1" x="250" y="171.0" font-size="12" text-anchor="end">make-kreport --use-read-len</text>
+<line class="link" x1="535.0" x2="591.6" y1="167.0" y2="167.0" stroke-width="2"/>
+<circle class="current ring" cx="535.0" cy="167.0" r="5.5" stroke-width="2"><title>make-kreport --use-read-len, 4fa2517: 127 ms</title></circle>
+<circle class="previous ring" cx="591.6" cy="167.0" r="5.5" stroke-width="2"><title>make-kreport --use-read-len, 8de4b5c: 496 ms</title></circle>
+<text class="t1" x="525.0" y="171.0" font-size="11" text-anchor="end">127 ms</text>
+<text class="t1" x="601.6" y="171.0" font-size="11" text-anchor="start">496 ms</text>
+<text class="t1" x="250" y="201.0" font-size="12" text-anchor="end">make-kreport, gzip input</text>
+<line class="link" x1="648.9" x2="649.0" y1="197.0" y2="197.0" stroke-width="2"/>
+<circle class="current ring" cx="648.9" cy="192.0" r="5.5" stroke-width="2"><title>make-kreport, gzip input, 4fa2517: 1.97 s</title></circle>
+<circle class="previous ring" cx="649.0" cy="202.0" r="5.5" stroke-width="2"><title>make-kreport, gzip input, 8de4b5c: 1.97 s</title></circle>
+<text class="t1" x="638.9" y="201.0" font-size="11" text-anchor="end">1.97 s</text>
+<text class="t1" x="659.0" y="201.0" font-size="11" text-anchor="start">1.97 s</text>
+<text class="t1" x="250" y="231.0" font-size="12" text-anchor="end">make-kreport, BGZF input</text>
+<line class="link" x1="578.4" x2="650.4" y1="227.0" y2="227.0" stroke-width="2"/>
+<circle class="current ring" cx="578.4" cy="227.0" r="5.5" stroke-width="2"><title>make-kreport, BGZF input, 4fa2517: 361 ms</title></circle>
+<circle class="previous ring" cx="650.4" cy="227.0" r="5.5" stroke-width="2"><title>make-kreport, BGZF input, 8de4b5c: 2.04 s</title></circle>
+<text class="t1" x="568.4" y="231.0" font-size="11" text-anchor="end">361 ms</text>
+<text class="t1" x="660.4" y="231.0" font-size="11" text-anchor="start">2.04 s</text>
+<text class="t1" x="250" y="261.0" font-size="12" text-anchor="end">reclassify</text>
+<line class="link" x1="664.4" x2="666.2" y1="257.0" y2="257.0" stroke-width="2"/>
+<circle class="previous ring" cx="664.4" cy="252.0" r="5.5" stroke-width="2"><title>reclassify, 8de4b5c: 2.86 s</title></circle>
+<circle class="current ring" cx="666.2" cy="262.0" r="5.5" stroke-width="2"><title>reclassify, 4fa2517: 2.98 s</title></circle>
+<text class="t1" x="654.4" y="261.0" font-size="11" text-anchor="end">2.86 s</text>
+<text class="t1" x="676.2" y="261.0" font-size="11" text-anchor="start">2.98 s</text>
+<text class="t1" x="250" y="291.0" font-size="12" text-anchor="end">reclassify + report + scores</text>
+<line class="link" x1="680.1" x2="681.8" y1="287.0" y2="287.0" stroke-width="2"/>
+<circle class="previous ring" cx="680.1" cy="282.0" r="5.5" stroke-width="2"><title>reclassify + report + scores, 8de4b5c: 4.16 s</title></circle>
+<circle class="current ring" cx="681.8" cy="292.0" r="5.5" stroke-width="2"><title>reclassify + report + scores, 4fa2517: 4.35 s</title></circle>
+<text class="t1" x="670.1" y="291.0" font-size="11" text-anchor="end">4.16 s</text>
+<text class="t1" x="691.8" y="291.0" font-size="11" text-anchor="start">4.35 s</text>
+<text class="t1" x="250" y="321.0" font-size="12" text-anchor="end">reclassify, BGZF output</text>
+<line class="link" x1="632.0" x2="692.3" y1="317.0" y2="317.0" stroke-width="2"/>
+<circle class="current ring" cx="632.0" cy="317.0" r="5.5" stroke-width="2"><title>reclassify, BGZF output, 4fa2517: 1.31 s</title></circle>
+<circle class="previous ring" cx="692.3" cy="317.0" r="5.5" stroke-width="2"><title>reclassify, BGZF output, 8de4b5c: 5.59 s</title></circle>
+<text class="t1" x="622.0" y="321.0" font-size="11" text-anchor="end">1.31 s</text>
+<text class="t1" x="702.3" y="321.0" font-size="11" text-anchor="start">5.59 s</text>
+<text class="t1" x="250" y="351.0" font-size="12" text-anchor="end">reclassify, BGZF input</text>
+<line class="link" x1="667.4" x2="673.1" y1="347.0" y2="347.0" stroke-width="2"/>
+<circle class="current ring" cx="667.4" cy="342.0" r="5.5" stroke-width="2"><title>reclassify, BGZF input, 4fa2517: 3.07 s</title></circle>
+<circle class="previous ring" cx="673.1" cy="352.0" r="5.5" stroke-width="2"><title>reclassify, BGZF input, 8de4b5c: 3.52 s</title></circle>
+<text class="t1" x="657.4" y="351.0" font-size="11" text-anchor="end">3.07 s</text>
+<text class="t1" x="683.1" y="351.0" font-size="11" text-anchor="start">3.52 s</text>
+<text class="t1" x="250" y="381.0" font-size="12" text-anchor="end">extract, paired gzip FASTQ</text>
+<line class="link" x1="565.1" x2="565.4" y1="377.0" y2="377.0" stroke-width="2"/>
+<circle class="previous ring" cx="565.1" cy="372.0" r="5.5" stroke-width="2"><title>extract, paired gzip FASTQ, 8de4b5c: 262 ms</title></circle>
+<circle class="current ring" cx="565.4" cy="382.0" r="5.5" stroke-width="2"><title>extract, paired gzip FASTQ, 4fa2517: 265 ms</title></circle>
+<text class="t1" x="555.1" y="381.0" font-size="11" text-anchor="end">262 ms</text>
+<text class="t1" x="575.4" y="381.0" font-size="11" text-anchor="start">265 ms</text>
+<text class="t1" x="250" y="411.0" font-size="12" text-anchor="end">extract, paired FASTQ</text>
+<line class="link" x1="550.3" x2="550.7" y1="407.0" y2="407.0" stroke-width="2"/>
+<circle class="current ring" cx="550.3" cy="402.0" r="5.5" stroke-width="2"><title>extract, paired FASTQ, 4fa2517: 184 ms</title></circle>
+<circle class="previous ring" cx="550.7" cy="412.0" r="5.5" stroke-width="2"><title>extract, paired FASTQ, 8de4b5c: 186 ms</title></circle>
+<text class="t1" x="540.3" y="411.0" font-size="11" text-anchor="end">184 ms</text>
+<text class="t1" x="560.7" y="411.0" font-size="11" text-anchor="start">186 ms</text>
+<text class="t1" x="250" y="441.0" font-size="12" text-anchor="end">combine-kreports, 200 reports</text>
+<line class="link" x1="548.2" x2="600.8" y1="437.0" y2="437.0" stroke-width="2"/>
+<circle class="current ring" cx="548.2" cy="437.0" r="5.5" stroke-width="2"><title>combine-kreports, 200 reports, 4fa2517: 175 ms</title></circle>
+<circle class="previous ring" cx="600.8" cy="437.0" r="5.5" stroke-width="2"><title>combine-kreports, 200 reports, 8de4b5c: 619 ms</title></circle>
+<text class="t1" x="538.2" y="441.0" font-size="11" text-anchor="end">175 ms</text>
+<text class="t1" x="610.8" y="441.0" font-size="11" text-anchor="start">619 ms</text>
+<text class="t1" x="250" y="471.0" font-size="12" text-anchor="end">MPA merge, 200 reports</text>
+<line class="link" x1="561.1" x2="609.1" y1="467.0" y2="467.0" stroke-width="2"/>
+<circle class="current ring" cx="561.1" cy="467.0" r="5.5" stroke-width="2"><title>MPA merge, 200 reports, 4fa2517: 238 ms</title></circle>
+<circle class="previous ring" cx="609.1" cy="467.0" r="5.5" stroke-width="2"><title>MPA merge, 200 reports, 8de4b5c: 757 ms</title></circle>
+<text class="t1" x="551.1" y="471.0" font-size="11" text-anchor="end">238 ms</text>
+<text class="t1" x="619.1" y="471.0" font-size="11" text-anchor="start">757 ms</text>
+<text class="t1" x="250" y="501.0" font-size="12" text-anchor="end">abundance matrix TSV, 200</text>
+<line class="link" x1="549.7" x2="592.7" y1="497.0" y2="497.0" stroke-width="2"/>
+<circle class="current ring" cx="549.7" cy="497.0" r="5.5" stroke-width="2"><title>abundance matrix TSV, 200, 4fa2517: 181 ms</title></circle>
+<circle class="previous ring" cx="592.7" cy="497.0" r="5.5" stroke-width="2"><title>abundance matrix TSV, 200, 8de4b5c: 510 ms</title></circle>
+<text class="t1" x="539.7" y="501.0" font-size="11" text-anchor="end">181 ms</text>
+<text class="t1" x="602.7" y="501.0" font-size="11" text-anchor="start">510 ms</text>
+<text class="t1" x="250" y="531.0" font-size="12" text-anchor="end">abundance matrix BIOM, 200</text>
+<line class="link" x1="540.4" x2="571.8" y1="527.0" y2="527.0" stroke-width="2"/>
+<circle class="current ring" cx="540.4" cy="527.0" r="5.5" stroke-width="2"><title>abundance matrix BIOM, 200, 4fa2517: 145 ms</title></circle>
+<circle class="previous ring" cx="571.8" cy="527.0" r="5.5" stroke-width="2"><title>abundance matrix BIOM, 200, 8de4b5c: 308 ms</title></circle>
+<text class="t1" x="530.4" y="531.0" font-size="11" text-anchor="end">145 ms</text>
+<text class="t1" x="581.8" y="531.0" font-size="11" text-anchor="start">308 ms</text>
+<text class="t1" x="250" y="561.0" font-size="12" text-anchor="end">beta diversity, 200 samples</text>
+<line class="link" x1="492.2" x2="495.1" y1="557.0" y2="557.0" stroke-width="2"/>
+<circle class="current ring" cx="492.2" cy="552.0" r="5.5" stroke-width="2"><title>beta diversity, 200 samples, 4fa2517: 45.5 ms</title></circle>
+<circle class="previous ring" cx="495.1" cy="562.0" r="5.5" stroke-width="2"><title>beta diversity, 200 samples, 8de4b5c: 48.8 ms</title></circle>
+<text class="t1" x="482.2" y="561.0" font-size="11" text-anchor="end">45.5 ms</text>
+<text class="t1" x="505.1" y="561.0" font-size="11" text-anchor="start">48.8 ms</text>
+<text class="t1" x="250" y="591.0" font-size="12" text-anchor="end">MPA export</text>
+<line class="link" x1="408.6" x2="411.9" y1="587.0" y2="587.0" stroke-width="2"/>
+<circle class="current ring" cx="408.6" cy="582.0" r="5.5" stroke-width="2"><title>MPA export, 4fa2517: 6.1 ms</title></circle>
+<circle class="previous ring" cx="411.9" cy="592.0" r="5.5" stroke-width="2"><title>MPA export, 8de4b5c: 6.6 ms</title></circle>
+<text class="t1" x="398.6" y="591.0" font-size="11" text-anchor="end">6.1 ms</text>
+<text class="t1" x="421.9" y="591.0" font-size="11" text-anchor="start">6.6 ms</text>
+<text class="t1" x="250" y="621.0" font-size="12" text-anchor="end">Krona export</text>
+<line class="link" x1="420.9" x2="423.4" y1="617.0" y2="617.0" stroke-width="2"/>
+<circle class="current ring" cx="420.9" cy="612.0" r="5.5" stroke-width="2"><title>Krona export, 4fa2517: 8.2 ms</title></circle>
+<circle class="previous ring" cx="423.4" cy="622.0" r="5.5" stroke-width="2"><title>Krona export, 8de4b5c: 8.7 ms</title></circle>
+<text class="t1" x="410.9" y="621.0" font-size="11" text-anchor="end">8.2 ms</text>
+<text class="t1" x="433.4" y="621.0" font-size="11" text-anchor="start">8.7 ms</text>
+<text class="t1" x="250" y="651.0" font-size="12" text-anchor="end">filter Bracken</text>
+<line class="link" x1="385.5" x2="387.8" y1="647.0" y2="647.0" stroke-width="2"/>
+<circle class="current ring" cx="385.5" cy="642.0" r="5.5" stroke-width="2"><title>filter Bracken, 4fa2517: 3.5 ms</title></circle>
+<circle class="previous ring" cx="387.8" cy="652.0" r="5.5" stroke-width="2"><title>filter Bracken, 8de4b5c: 3.7 ms</title></circle>
+<text class="t1" x="375.5" y="651.0" font-size="11" text-anchor="end">3.5 ms</text>
+<text class="t1" x="397.8" y="651.0" font-size="11" text-anchor="start">3.7 ms</text>
+<text class="t1" x="250" y="681.0" font-size="12" text-anchor="end">alpha diversity (Shannon)</text>
+<line class="link" x1="377.7" x2="379.1" y1="677.0" y2="677.0" stroke-width="2"/>
+<circle class="current ring" cx="377.7" cy="672.0" r="5.5" stroke-width="2"><title>alpha diversity (Shannon), 4fa2517: 2.9 ms</title></circle>
+<circle class="previous ring" cx="379.1" cy="682.0" r="5.5" stroke-width="2"><title>alpha diversity (Shannon), 8de4b5c: 3.0 ms</title></circle>
+<text class="t1" x="367.7" y="681.0" font-size="11" text-anchor="end">2.9 ms</text>
+<text class="t1" x="389.1" y="681.0" font-size="11" text-anchor="start">3.0 ms</text>
+</svg>
