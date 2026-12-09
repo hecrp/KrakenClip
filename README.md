@@ -31,16 +31,39 @@ KrakenClip implements functionality inspired by [KrakenTools](https://github.com
 
 ## Getting Started
 
-### Prerequisites
+### Prebuilt binaries
 
-- Rust 1.86 or newer
-- Cargo
+Each [release](https://github.com/hecrp/KrakenClip/releases) has binaries for Linux (x86_64 and aarch64, static: no glibc requirement), macOS (Apple silicon and Intel) and Windows (x86_64), with SHA-256 checksums:
+
+```bash
+curl -LO https://github.com/hecrp/KrakenClip/releases/download/v0.3.0/krakenclip-v0.3.0-x86_64-unknown-linux-musl.tar.gz
+tar -xzf krakenclip-v0.3.0-x86_64-unknown-linux-musl.tar.gz
+./krakenclip-v0.3.0-x86_64-unknown-linux-musl/krakenclip --version
+```
+
+On macOS, a binary downloaded with a browser is quarantined; `xattr -d com.apple.quarantine krakenclip` clears it (`curl` downloads are not quarantined).
+
+### Bioconda
+
+A recipe for [Bioconda](https://bioconda.github.io/) is in [`packaging/bioconda`](packaging/bioconda/README.md); once it is accepted:
+
+```bash
+conda install -c conda-forge -c bioconda krakenclip
+```
+
+### With Cargo
+
+Building needs Rust 1.86 or newer and a C compiler (for the bundled mimalloc allocator; `--no-default-features` drops it).
+
+```bash
+cargo install --locked --git https://github.com/hecrp/KrakenClip --tag v0.3.0 krakenclip
+```
 
 ### Install from source
 
 ```bash
-git clone https://github.com/hecrp/krakenclip.git
-cd krakenclip
+git clone https://github.com/hecrp/KrakenClip.git
+cd KrakenClip
 cargo build --release --locked
 ./target/release/krakenclip --help
 ```

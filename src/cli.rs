@@ -44,28 +44,37 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Summarizes a Kraken2 or KrakenUniq report; shows one taxon's subtree or exports JSON
     Analyze(AnalyzeArgs),
+    /// Extracts the reads classified to given taxa from FASTA/FASTQ (extract_kraken_reads.py)
     Extract(ExtractArgs),
+    /// Builds multi-sample abundance tables: TSV, BIOM, long, CAMI, MPA (kreport2mpa.py, combine_mpa.py) or Krona
     #[command(name = "abundance-matrix")]
     AbundanceMatrix(AbundanceMatrixArgs),
+    /// Combines reports into one report with per-sample columns (combine_kreports.py)
     #[command(name = "combine-kreports")]
     CombineKreports(CombineKreportsArgs),
+    /// Keeps or drops taxa of a Bracken output (filter_bracken.out.py)
     #[command(name = "filter-bracken")]
     FilterBracken(FilterBrackenArgs),
     /// Drops taxa with weak k-mer evidence or explained by negative controls
     #[command(name = "filter-kreport")]
     FilterKreport(FilterKreportArgs),
+    /// Computes alpha diversity of a Bracken output (alpha_diversity.py)
     #[command(name = "alpha-diversity")]
     AlphaDiversity(AlphaDiversityArgs),
+    /// Computes pairwise beta diversity between samples (beta_diversity.py)
     #[command(name = "beta-diversity")]
     BetaDiversity(BetaDiversityArgs),
+    /// Builds a report from Kraken2 output and a make-ktaxonomy taxonomy (make_kreport.py)
     #[command(name = "make-kreport")]
     MakeKreport(MakeKreportArgs),
-    /// Builds a make-kreport taxonomy from nodes.dmp, names.dmp and seqid2taxid.map
+    /// Builds a make-kreport taxonomy from nodes.dmp, names.dmp and seqid2taxid.map (make_ktaxonomy.py)
     #[command(name = "make-ktaxonomy")]
     MakeKtaxonomy(MakeKtaxonomyArgs),
     /// Re-calls Kraken2 output at a new confidence threshold, without re-running Kraken2
     Reclassify(ReclassifyArgs),
+    /// Writes synthetic reports, Bracken outputs or classification logs for testing
     #[command(name = "generate-test-data")]
     GenerateTestData(GenerateTestDataArgs),
 }
