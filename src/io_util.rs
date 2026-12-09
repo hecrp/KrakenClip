@@ -6,7 +6,10 @@
 //!
 //! Gzip work runs off the calling thread:
 //! - reading: a background thread decompresses into chunks, so inflating
-//!   overlaps with parsing;
+//!   overlaps with parsing. BGZF input (what `bgzip` and this module write)
+//!   records the size of each block, so its blocks are inflated in parallel
+//!   on the gzip pool; other gzip is inflated on that one thread, as gzip
+//!   cannot be split without decompressing it;
 //! - writing: output is cut into 1 MiB jobs compressed in parallel on a
 //!   thread pool of their own and written in order. The pool is separate
 //!   from rayon's global pool so that a writer running on a rayon worker
@@ -27,7 +30,8 @@ use std::sync::OnceLock;
 
 use flate2::read::MultiGzDecoder;
 use flate2::write::DeflateEncoder;
-use flate2::{Compression, Crc};
+use flate2::{Compression, Crc, Decompress, FlushDecompress, Status};
+use rayon::prelude::*;
 
 const BUFFER_SIZE: usize = 1024 * 1024;
 /// Decompressed chunk handed from the reader thread to the parser.
@@ -55,9 +59,11 @@ const BGZF_EOF: [u8; 28] = [
 const MAX_BLOCKS_IN_FLIGHT: usize = 64;
 const OUTPUT_LEVEL: Compression = Compression::fast();
 
-/// The pool that compresses gzip output, one thread per core, created on
-/// first use. See the module docs for why it is not rayon's global pool.
-fn compression_pool() -> &'static rayon::ThreadPool {
+/// The pool that compresses gzip output and inflates BGZF input, one thread
+/// per core, created on first use. Its jobs never wait on anything, so
+/// readers and writers can share it. See the module docs for why it is not
+/// rayon's global pool.
+fn gzip_pool() -> &'static rayon::ThreadPool {
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
     POOL.get_or_init(|| {
         let threads = std::thread::available_parallelism().map_or(1, |count| count.get());
@@ -65,7 +71,7 @@ fn compression_pool() -> &'static rayon::ThreadPool {
             .num_threads(threads)
             .thread_name(|index| format!("gzip-{index}"))
             .build()
-            .expect("failed to start the gzip compression threads")
+            .expect("failed to start the gzip threads")
     })
 }
 
@@ -116,8 +122,10 @@ fn wrap_reader<R: Read + Send + 'static>(
     mut reader: BufReader<R>,
     gzip_name: bool,
 ) -> io::Result<Box<dyn BufRead + Send>> {
-    let gzip = gzip_name || reader.fill_buf()?.starts_with(&[0x1f, 0x8b]);
-    if gzip {
+    let head = reader.fill_buf()?;
+    if is_bgzf_header(head) {
+        Ok(Box::new(ThreadedReader::spawn_bgzf(reader)?))
+    } else if gzip_name || head.starts_with(&[0x1f, 0x8b]) {
         Ok(Box::new(ThreadedReader::spawn(MultiGzDecoder::new(
             reader,
         ))?))
@@ -204,31 +212,28 @@ pub struct ThreadedReader {
 }
 
 impl ThreadedReader {
-    pub fn spawn<R: Read + Send + 'static>(mut source: R) -> io::Result<Self> {
+    /// Read `source` on a background thread.
+    pub fn spawn<R: Read + Send + 'static>(source: R) -> io::Result<Self> {
+        Self::start(move |sink| sink.drain(source))
+    }
+
+    /// Inflate the BGZF stream `source` on a background thread, its blocks
+    /// in parallel. A gzip member that is not a BGZF block, and whatever
+    /// follows it, is inflated in order as any gzip.
+    pub fn spawn_bgzf<R: Read + Send + 'static>(source: BufReader<R>) -> io::Result<Self> {
+        Self::start(move |sink| read_bgzf(source, &sink))
+    }
+
+    fn start<F: FnOnce(ChunkSink) + Send + 'static>(produce: F) -> io::Result<Self> {
         let (chunk_tx, chunks) = mpsc::sync_channel::<io::Result<Vec<u8>>>(READ_AHEAD);
         let (recycle, recycled) = mpsc::sync_channel::<Vec<u8>>(READ_AHEAD + 2);
         std::thread::Builder::new()
             .name("krakenclip-reader".into())
-            .spawn(move || loop {
-                let mut chunk = recycled
-                    .try_recv()
-                    .unwrap_or_else(|_| Vec::with_capacity(READ_CHUNK));
-                chunk.clear();
-                match (&mut source)
-                    .take(READ_CHUNK as u64)
-                    .read_to_end(&mut chunk)
-                {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        if chunk_tx.send(Ok(chunk)).is_err() {
-                            break;
-                        }
-                    }
-                    Err(error) => {
-                        let _ = chunk_tx.send(Err(error));
-                        break;
-                    }
-                }
+            .spawn(move || {
+                produce(ChunkSink {
+                    chunks: chunk_tx,
+                    recycled,
+                })
             })?;
         Ok(Self {
             chunks,
@@ -238,6 +243,229 @@ impl ThreadedReader {
             done: false,
         })
     }
+}
+
+/// The background thread's end of a [`ThreadedReader`].
+struct ChunkSink {
+    chunks: SyncSender<io::Result<Vec<u8>>>,
+    recycled: Receiver<Vec<u8>>,
+}
+
+impl ChunkSink {
+    /// An empty buffer, reusing one the reader is done with when it can.
+    fn buffer(&self) -> Vec<u8> {
+        let mut buffer = self.recycled.try_recv().unwrap_or_default();
+        buffer.clear();
+        buffer
+    }
+
+    /// Hand a chunk to the reader. False once the reader is gone.
+    fn send(&self, chunk: io::Result<Vec<u8>>) -> bool {
+        let failed = chunk.is_err();
+        self.chunks.send(chunk).is_ok() && !failed
+    }
+
+    /// Send everything `source` yields, in chunks of [`READ_CHUNK`].
+    fn drain<R: Read>(&self, mut source: R) {
+        loop {
+            let mut chunk = self.buffer();
+            chunk.reserve(READ_CHUNK);
+            match (&mut source)
+                .take(READ_CHUNK as u64)
+                .read_to_end(&mut chunk)
+            {
+                Ok(0) => return,
+                Ok(_) => {
+                    if !self.send(Ok(chunk)) {
+                        return;
+                    }
+                }
+                Err(error) => {
+                    self.send(Err(error));
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Whether `head` starts with a BGZF block header: a gzip member whose extra
+/// field holds the `BC` subfield (SAM/BAM specification, 4.1). Only the
+/// first subfield is checked; [`read_bgzf_block`] checks them all.
+fn is_bgzf_header(head: &[u8]) -> bool {
+    head.len() >= 18
+        && head[..4] == [0x1f, 0x8b, 8, 4]
+        && head[12..14] == *b"BC"
+        && head[14..16] == [2, 0]
+}
+
+/// One BGZF block in a batch: where its deflate data lies in the batch's
+/// buffer, and the CRC-32 and size of its contents.
+struct BgzfBlock {
+    data: std::ops::Range<usize>,
+    crc: u32,
+    size: usize,
+}
+
+enum BlockRead {
+    Block(BgzfBlock),
+    End,
+    /// Not a BGZF block: the bytes read of it, to be inflated as plain gzip.
+    Other(Vec<u8>),
+}
+
+/// Read up to `count` bytes onto `buffer`; fewer only at the end of input.
+fn read_onto<R: Read>(source: &mut R, buffer: &mut Vec<u8>, count: usize) -> io::Result<usize> {
+    source.take(count as u64).read_to_end(buffer)
+}
+
+/// Read the next block onto `buffer`.
+fn read_bgzf_block<R: Read>(source: &mut R, buffer: &mut Vec<u8>) -> io::Result<BlockRead> {
+    let start = buffer.len();
+    let other = |buffer: &mut Vec<u8>| Ok(BlockRead::Other(buffer.split_off(start)));
+    let read = read_onto(source, buffer, 12)?;
+    if read == 0 {
+        return Ok(BlockRead::End);
+    }
+    if read < 12 || buffer[start..start + 4] != [0x1f, 0x8b, 8, 4] {
+        return other(buffer);
+    }
+    let extra_len = usize::from(u16::from_le_bytes([buffer[start + 10], buffer[start + 11]]));
+    if read_onto(source, buffer, extra_len)? < extra_len {
+        return other(buffer);
+    }
+    // The BC subfield holds the block size minus one.
+    let mut block_size = None;
+    let mut extra = &buffer[start + 12..];
+    while extra.len() >= 4 {
+        let field_len = usize::from(u16::from_le_bytes([extra[2], extra[3]]));
+        let Some(field) = extra.get(4..4 + field_len) else {
+            break;
+        };
+        if extra[..2] == *b"BC" && field_len == 2 {
+            block_size = Some(usize::from(u16::from_le_bytes([field[0], field[1]])) + 1);
+        }
+        extra = &extra[4 + field_len..];
+    }
+    let header_len = 12 + extra_len;
+    let Some(block_size) = block_size.filter(|size| *size >= header_len + 8) else {
+        return other(buffer);
+    };
+    let rest = block_size - header_len;
+    if read_onto(source, buffer, rest)? < rest {
+        return other(buffer);
+    }
+    let end = start + block_size;
+    let word = |at: usize| u32::from_le_bytes(buffer[at..at + 4].try_into().expect("4 bytes"));
+    let size = word(end - 4) as usize;
+    if size > BGZF_MAX_BLOCK {
+        return other(buffer);
+    }
+    Ok(BlockRead::Block(BgzfBlock {
+        data: start + header_len..end - 8,
+        crc: word(end - 8),
+        size,
+    }))
+}
+
+/// The body of [`ThreadedReader::spawn_bgzf`]: read a batch of blocks,
+/// inflate them in parallel into one chunk, send it, repeat.
+fn read_bgzf<R: Read>(mut source: BufReader<R>, sink: &ChunkSink) {
+    let batch = gzip_pool().current_num_threads() * 4;
+    let mut compressed = Vec::new();
+    let mut blocks = Vec::with_capacity(batch);
+    loop {
+        compressed.clear();
+        blocks.clear();
+        let mut next = BlockRead::End;
+        while blocks.len() < batch {
+            match read_bgzf_block(&mut source, &mut compressed) {
+                Ok(BlockRead::Block(block)) => blocks.push(block),
+                Ok(other) => {
+                    next = other;
+                    break;
+                }
+                Err(error) => {
+                    sink.send(Err(error));
+                    return;
+                }
+            }
+        }
+        let full = blocks.len() == batch;
+        if !blocks.is_empty() {
+            let chunk = inflate_blocks(&compressed, &blocks, sink.buffer());
+            if !sink.send(chunk) {
+                return;
+            }
+        }
+        if full {
+            continue;
+        }
+        if let BlockRead::Other(head) = next {
+            sink.drain(MultiGzDecoder::new(io::Cursor::new(head).chain(source)));
+        }
+        return;
+    }
+}
+
+/// Inflate `blocks` of `compressed` in parallel, each straight into its
+/// place in `out`, checking each block's size and CRC-32.
+fn inflate_blocks(
+    compressed: &[u8],
+    blocks: &[BgzfBlock],
+    mut out: Vec<u8>,
+) -> io::Result<Vec<u8>> {
+    out.resize(blocks.iter().map(|block| block.size).sum(), 0);
+    let mut places = Vec::with_capacity(blocks.len());
+    let mut rest = out.as_mut_slice();
+    for block in blocks {
+        let (place, tail) = rest.split_at_mut(block.size);
+        places.push(place);
+        rest = tail;
+    }
+    gzip_pool().install(|| {
+        blocks.par_iter().zip(places).try_for_each_init(
+            || Decompress::new(false),
+            |inflater, (block, place)| {
+                inflate_block(inflater, &compressed[block.data.clone()], place, block.crc)
+            },
+        )
+    })?;
+    Ok(out)
+}
+
+fn inflate_block(
+    inflater: &mut Decompress,
+    data: &[u8],
+    place: &mut [u8],
+    crc: u32,
+) -> io::Result<()> {
+    let corrupt = |what: &str| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("corrupt BGZF block: {what}"),
+        )
+    };
+    inflater.reset(false);
+    // An empty block still needs room to inflate into.
+    let mut spare = [0_u8; 1];
+    let target = if place.is_empty() {
+        &mut spare[..]
+    } else {
+        &mut *place
+    };
+    let status = inflater
+        .decompress(data, target, FlushDecompress::Finish)
+        .map_err(|error| corrupt(&error.to_string()))?;
+    if status != Status::StreamEnd || inflater.total_out() as usize != place.len() {
+        return Err(corrupt("its size does not match its contents"));
+    }
+    let mut check = Crc::new();
+    check.update(place);
+    if check.sum() != crc {
+        return Err(corrupt("CRC-32 mismatch"));
+    }
+    Ok(())
 }
 
 impl Read for ThreadedReader {
@@ -298,8 +526,7 @@ pub struct ParallelGzWriter<W: Write> {
 
 impl<W: Write> ParallelGzWriter<W> {
     pub fn new(inner: W, level: Compression) -> Self {
-        let max_pending =
-            (compression_pool().current_num_threads() * 2).clamp(2, MAX_BLOCKS_IN_FLIGHT);
+        let max_pending = (gzip_pool().current_num_threads() * 2).clamp(2, MAX_BLOCKS_IN_FLIGHT);
         Self {
             inner: Some(inner),
             level,
@@ -358,7 +585,7 @@ impl<W: Write> ParallelGzWriter<W> {
         // for these jobs cannot block them, since they never run on the
         // waiting thread's pool.
         let (result_tx, result_rx) = mpsc::sync_channel(1);
-        compression_pool().spawn(move || {
+        gzip_pool().spawn(move || {
             let _ = result_tx.send(compress_member(data, level));
         });
         self.pending.push_back(result_rx);
@@ -696,5 +923,57 @@ mod tests {
         let mut out = Vec::new();
         let error = reader.read_to_end(&mut out).unwrap_err();
         assert_eq!(error.to_string(), "boom");
+    }
+
+    fn bgzf(data: &[u8]) -> Vec<u8> {
+        let mut writer = ParallelGzWriter::new(Vec::new(), OUTPUT_LEVEL);
+        writer.write_all(data).unwrap();
+        writer.finish().unwrap()
+    }
+
+    fn read_all(bytes: Vec<u8>) -> io::Result<Vec<u8>> {
+        let mut reader = wrap_reader(BufReader::new(io::Cursor::new(bytes)), false)?;
+        let mut out = Vec::new();
+        reader.read_to_end(&mut out)?;
+        Ok(out)
+    }
+
+    #[test]
+    fn reads_bgzf_in_parallel() {
+        // Enough blocks for several batches.
+        let data = sample(40 * WRITE_BLOCK + 5);
+        let compressed = bgzf(&data);
+        assert!(is_bgzf_header(&compressed));
+        assert_eq!(read_all(compressed).unwrap(), data);
+        assert_eq!(read_all(bgzf(b"")).unwrap(), b"");
+    }
+
+    #[test]
+    fn reads_plain_gzip_after_bgzf_blocks() {
+        let first = sample(3 * WRITE_BLOCK);
+        let second = b"after the BGZF blocks\n".repeat(1000);
+        let mut stream = bgzf(&first);
+        let mut plain = flate2::write::GzEncoder::new(Vec::new(), Compression::default());
+        plain.write_all(&second).unwrap();
+        stream.extend(plain.finish().unwrap());
+        stream.extend(bgzf(b"and BGZF again\n"));
+        let mut expected = first;
+        expected.extend(&second);
+        expected.extend(b"and BGZF again\n");
+        assert_eq!(read_all(stream).unwrap(), expected);
+    }
+
+    #[test]
+    fn rejects_corrupt_or_truncated_bgzf() {
+        let data = sample(2 * WRITE_BLOCK);
+        let compressed = bgzf(&data);
+        let mut corrupt = compressed.clone();
+        // The CRC-32 of the first block.
+        let first = usize::from(u16::from_le_bytes([corrupt[16], corrupt[17]])) + 1;
+        corrupt[first - 8] ^= 1;
+        let error = read_all(corrupt).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let truncated = compressed[..compressed.len() / 2].to_vec();
+        assert!(read_all(truncated).is_err());
     }
 }
