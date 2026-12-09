@@ -3,7 +3,7 @@ use memchr::memchr;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 
-use crate::io_util::{for_each_line, open_buf_reader};
+use crate::io_util::{fold_file_lines, for_each_line, open_buf_reader};
 use crate::read_ids::{ReadIdSet, MAX_ID_LEN};
 
 const TAB_CHAR: u8 = b'\t';
@@ -88,24 +88,58 @@ pub fn aggregate_taxid_counts(
     kraken_output: &str,
     use_read_len: bool,
 ) -> KrakenResult<HashMap<u32, u64>> {
+    let count_lines = |mut counts: FastMap<u32, u64>, chunk: &[u8]| {
+        for line in chunk.split(|byte| *byte == b'\n') {
+            count_line(&mut counts, line, use_read_len);
+        }
+        counts
+    };
+    // A plain file is read and counted on all threads, a range each.
+    if let Some(counts) =
+        fold_file_lines(kraken_output, FastMap::default, count_lines, merge_counts)?
+    {
+        return Ok(counts.into_iter().collect());
+    }
+    // Compressed input or a pipe: the decoder is the bottleneck, and its
+    // threads need the cores.
     let mut counts: FastMap<u32, u64> = FastMap::default();
     let mut reader = open_buf_reader(kraken_output)?;
     for_each_line(&mut reader, |line| -> KrakenResult<()> {
-        let Some([_, _, Some(taxid), length]) = leading_fields::<4>(line) else {
-            return Ok(());
-        };
-        let Some(taxid) = parse_log_taxid(taxid) else {
-            return Ok(());
-        };
-        let increment = match length {
-            Some(length) if use_read_len => parse_read_length(length),
-            _ => 1,
-        };
-        let count = counts.entry(taxid).or_insert(0_u64);
-        *count = count.saturating_add(increment);
+        count_line(&mut counts, line, use_read_len);
         Ok(())
     })?;
     Ok(counts.into_iter().collect())
+}
+
+/// Count one log line: one read, or its length with `use_read_len`.
+#[inline]
+fn count_line(counts: &mut FastMap<u32, u64>, line: &[u8], use_read_len: bool) {
+    let Some([_, _, Some(taxid), length]) = leading_fields::<4>(line) else {
+        return;
+    };
+    let Some(taxid) = parse_log_taxid(taxid) else {
+        return;
+    };
+    let increment = match length {
+        Some(length) if use_read_len => parse_read_length(length),
+        _ => 1,
+    };
+    let count = counts.entry(taxid).or_insert(0_u64);
+    *count = count.saturating_add(increment);
+}
+
+/// Sum two count maps, the smaller into the larger.
+fn merge_counts(left: FastMap<u32, u64>, right: FastMap<u32, u64>) -> FastMap<u32, u64> {
+    let (mut into, from) = if left.len() >= right.len() {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    for (taxid, increment) in from {
+        let count = into.entry(taxid).or_insert(0_u64);
+        *count = count.saturating_add(increment);
+    }
+    into
 }
 
 /// The first `N` tab-separated fields of a log line; the last one ends at

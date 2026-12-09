@@ -23,7 +23,7 @@
 
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::OnceLock;
@@ -702,6 +702,164 @@ impl<W: Write> Drop for ParallelGzWriter<W> {
     }
 }
 
+/// Bytes of a plain file each task of [`fold_file_lines`] reads.
+const FOLD_RANGE_SIZE: u64 = 4 << 20;
+
+/// Fold the lines of an uncompressed file on all threads, each task reading
+/// its own range of the file: reading is then parallel too, instead of one
+/// thread copying the whole file for the others. A task owns the lines that
+/// start in its range, and `fold` gets them as one slice of whole lines (the
+/// last line of the file possibly without its `\n`); the tasks' results are
+/// combined with `reduce`, in no particular order.
+///
+/// `None` when `path` is not a plain regular file (stdin, gzip, a pipe):
+/// read those with [`open_buf_reader`].
+pub(crate) fn fold_file_lines<T, I, F, R>(
+    path: &str,
+    identity: I,
+    fold: F,
+    reduce: R,
+) -> io::Result<Option<T>>
+where
+    T: Send,
+    I: Fn() -> T + Sync + Send,
+    F: Fn(T, &[u8]) -> T + Sync + Send,
+    R: Fn(T, T) -> T + Sync + Send,
+{
+    if path == STDIO_PATH || is_gzip_path(path) {
+        return Ok(None);
+    }
+    let mut file = File::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Ok(None);
+    }
+    let size = metadata.len();
+    let mut magic = [0_u8; 2];
+    let magic_len = file.read(&mut magic)?;
+    if magic[..magic_len] == [0x1f, 0x8b] {
+        return Ok(None);
+    }
+    let ranges = size.div_ceil(FOLD_RANGE_SIZE);
+    (0..ranges)
+        .into_par_iter()
+        .map(|range| {
+            let start = range * FOLD_RANGE_SIZE;
+            let end = (start + FOLD_RANGE_SIZE).min(size);
+            read_owned_lines(path, start, end).map(|lines| fold(identity(), &lines))
+        })
+        .try_reduce(&identity, |left, right| Ok(reduce(left, right)))
+        .map(Some)
+}
+
+/// The lines of `path` that start in `start..end`, whole.
+fn read_owned_lines(path: &str, start: u64, end: u64) -> io::Result<Vec<u8>> {
+    let mut file = File::open(path)?;
+    // One byte before the range says whether a line starts at `start`.
+    let from = start.saturating_sub(1);
+    file.seek(io::SeekFrom::Start(from))?;
+    let mut buffer = Vec::with_capacity((end - from) as usize + 4096);
+    (&mut file).take(end - from).read_to_end(&mut buffer)?;
+    let first = if start == 0 {
+        0
+    } else {
+        match memchr::memchr(b'\n', &buffer) {
+            Some(newline) => newline + 1,
+            None => return Ok(Vec::new()),
+        }
+    };
+    // Finish the last line, which may run past the range.
+    if buffer.len() > first && buffer.last() != Some(&b'\n') {
+        let mut rest = BufReader::with_capacity(64 * 1024, file);
+        rest.read_until(b'\n', &mut buffer)?;
+    }
+    buffer.drain(..first);
+    Ok(buffer)
+}
+
+/// Bytes [`map_line_chunks`] reads at a time: enough to keep every thread
+/// busy, little enough not to hold a whole large file.
+pub(crate) const LINE_BLOCK_SIZE: usize = 16 << 20;
+
+/// Process the lines of `reader` a block at a time, reading the next block
+/// while the current one is processed. Each block is cut at line ends into a
+/// few pieces per thread (whole lines, the last one possibly without its
+/// `\n`); `map` turns the pieces of a block into a `T`, typically on all
+/// threads, and `visit` gets the `T`s in input order.
+pub(crate) fn map_line_chunks<R, T, M, V, E>(
+    mut reader: R,
+    block_size: usize,
+    map: M,
+    mut visit: V,
+) -> Result<(), E>
+where
+    R: Read + Send,
+    T: Send,
+    M: Fn(Vec<&[u8]>) -> T + Sync,
+    V: FnMut(T) -> Result<(), E>,
+    E: From<io::Error>,
+{
+    let parts = rayon::current_num_threads() * 4;
+    let read_block = |reader: &mut R, block: &mut Vec<u8>| -> io::Result<bool> {
+        Ok(reader.take(block_size as u64).read_to_end(block)? == 0)
+    };
+    let mut current = Vec::with_capacity(block_size);
+    let mut next = Vec::with_capacity(block_size);
+    let mut at_end = read_block(&mut reader, &mut current)?;
+    loop {
+        let end = if at_end {
+            current.len()
+        } else {
+            match memchr::memrchr(b'\n', &current) {
+                Some(position) => position + 1,
+                None => {
+                    // A line longer than a block: read on.
+                    at_end = read_block(&mut reader, &mut current)?;
+                    continue;
+                }
+            }
+        };
+        next.clear();
+        next.extend_from_slice(&current[end..]);
+        let lines = &current[..end];
+        let (read, mapped) = rayon::join(
+            || {
+                if at_end {
+                    Ok(true)
+                } else {
+                    read_block(&mut reader, &mut next)
+                }
+            },
+            || map(line_chunks(lines, parts)),
+        );
+        visit(mapped)?;
+        if at_end {
+            return Ok(());
+        }
+        at_end = read?;
+        std::mem::swap(&mut current, &mut next);
+    }
+}
+
+/// Split `data` into about `parts` pieces, each ending at a line end.
+fn line_chunks(data: &[u8], parts: usize) -> Vec<&[u8]> {
+    let target = data.len() / parts.max(1) + 1;
+    let mut chunks = Vec::with_capacity(parts + 1);
+    let mut start = 0;
+    let mut next = target;
+    for newline in memchr::memchr_iter(b'\n', data) {
+        if newline + 1 >= next {
+            chunks.push(&data[start..=newline]);
+            start = newline + 1;
+            next = start + target;
+        }
+    }
+    if start < data.len() {
+        chunks.push(&data[start..]);
+    }
+    chunks
+}
+
 /// Call `visit` with every line of `reader`, without its `\n`, as a slice
 /// of the reader's own buffer. Only lines split across two buffer refills
 /// are copied (into a reused buffer), so scanning a file costs one pass of
@@ -975,5 +1133,77 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         let truncated = compressed[..compressed.len() / 2].to_vec();
         assert!(read_all(truncated).is_err());
+    }
+
+    #[test]
+    fn line_chunks_end_at_line_ends() {
+        let data = b"a\nbb\nccc\ndddd\ne";
+        for parts in 1..8 {
+            let chunks = line_chunks(data, parts);
+            assert_eq!(chunks.concat(), data);
+            for chunk in &chunks[..chunks.len() - 1] {
+                assert_eq!(chunk.last(), Some(&b'\n'));
+            }
+        }
+    }
+
+    #[test]
+    fn maps_line_chunks_in_order_across_block_ends() {
+        let text = b"1\n22\n\n333\n4444\n55555\n6";
+        for block_size in [1, 2, 3, 7, 64] {
+            let mut pieces = Vec::new();
+            map_line_chunks(
+                &text[..],
+                block_size,
+                |chunks: Vec<&[u8]>| chunks.iter().map(|chunk| chunk.to_vec()).collect(),
+                |block: Vec<Vec<u8>>| -> io::Result<()> {
+                    pieces.extend(block);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(pieces.concat(), text, "block size {block_size}");
+            for piece in &pieces[..pieces.len() - 1] {
+                assert_eq!(piece.last(), Some(&b'\n'), "block size {block_size}");
+            }
+        }
+    }
+
+    #[test]
+    fn folds_the_lines_of_a_file_once_each() {
+        let mut text = Vec::new();
+        for index in 0..(3 * FOLD_RANGE_SIZE as usize / 7) {
+            text.extend_from_slice(format!("{}\n", index % 1000).as_bytes());
+        }
+        text.extend_from_slice(b"last line");
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), &text).unwrap();
+        let path = file.path().to_str().unwrap();
+        let lines = fold_file_lines(
+            path,
+            Vec::new,
+            |mut lines: Vec<Vec<u8>>, chunk| {
+                lines.extend(chunk.split(|byte| *byte == b'\n').map(<[u8]>::to_vec));
+                lines.retain(|line| !line.is_empty());
+                lines
+            },
+            |mut left, right| {
+                left.extend(right);
+                left
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let mut expected: Vec<Vec<u8>> = text
+            .split(|byte| *byte == b'\n')
+            .map(<[u8]>::to_vec)
+            .collect();
+        let mut lines = lines;
+        expected.sort();
+        lines.sort();
+        assert_eq!(lines, expected);
+        assert!(fold_file_lines("-", || 0, |count, _| count, |a, b| a + b)
+            .unwrap()
+            .is_none());
     }
 }

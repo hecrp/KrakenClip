@@ -7,11 +7,11 @@ use std::collections::VecDeque;
 use std::error::Error;
 use std::io::{Read, Write};
 
-use memchr::{memchr_iter, memmem, memrchr};
+use memchr::memmem;
 use rayon::prelude::*;
 
 use crate::hash::{FastMap, FastSet};
-use crate::io_util::{open_buf_reader, open_buf_writer};
+use crate::io_util::{map_line_chunks, open_buf_reader, open_buf_writer, LINE_BLOCK_SIZE};
 use crate::ranks::{code_for_rank_name, derived_code};
 
 const ROOT_TAXID: u32 = 1;
@@ -61,10 +61,6 @@ fn trim_line(line: &[u8]) -> &[u8] {
     line.trim_ascii()
 }
 
-/// Bytes read and parsed at a time: large enough to keep every thread busy,
-/// small enough not to hold a whole `names.dmp` in memory.
-const BLOCK_SIZE: u64 = 16 << 20;
-
 /// Parse the lines of a file with `parse` on all threads, a block at a time,
 /// and call `visit` with each parsed line in file order.
 fn for_each_parsed_line<T, P, V>(path: &str, parse: P, visit: V) -> std::io::Result<()>
@@ -73,68 +69,40 @@ where
     P: Fn(&[u8]) -> Option<T> + Sync,
     V: FnMut(T),
 {
-    parse_blocks(open_buf_reader(path)?, BLOCK_SIZE, parse, visit)
+    parse_blocks(open_buf_reader(path)?, LINE_BLOCK_SIZE, parse, visit)
 }
 
 fn parse_blocks<R, T, P, V>(
-    mut reader: R,
-    block_size: u64,
+    reader: R,
+    block_size: usize,
     parse: P,
     mut visit: V,
 ) -> std::io::Result<()>
 where
-    R: Read,
+    R: Read + Send,
     T: Send,
     P: Fn(&[u8]) -> Option<T> + Sync,
     V: FnMut(T),
 {
-    let parts = rayon::current_num_threads() * 4;
-    let mut block: Vec<u8> = Vec::new();
-    loop {
-        let read = (&mut reader).take(block_size).read_to_end(&mut block)?;
-        let end = if read == 0 {
-            block.len()
-        } else {
-            match memrchr(b'\n', &block) {
-                Some(position) => position + 1,
-                // A line longer than a block: read on.
-                None => continue,
-            }
-        };
-        let parsed: Vec<Vec<T>> = line_chunks(&block[..end], parts)
-            .into_par_iter()
-            .map(|chunk| {
-                chunk
-                    .split(|byte| *byte == b'\n')
-                    .filter_map(|line| parse(trim_line(line)))
-                    .collect()
-            })
-            .collect();
-        parsed.into_iter().flatten().for_each(&mut visit);
-        block.drain(..end);
-        if read == 0 {
-            return Ok(());
-        }
-    }
-}
-
-/// Split `data` into about `parts` pieces, each ending at a line end.
-fn line_chunks(data: &[u8], parts: usize) -> Vec<&[u8]> {
-    let target = data.len() / parts.max(1) + 1;
-    let mut chunks = Vec::with_capacity(parts + 1);
-    let mut start = 0;
-    let mut next = target;
-    for newline in memchr_iter(b'\n', data) {
-        if newline + 1 >= next {
-            chunks.push(&data[start..=newline]);
-            start = newline + 1;
-            next = start + target;
-        }
-    }
-    if start < data.len() {
-        chunks.push(&data[start..]);
-    }
-    chunks
+    map_line_chunks(
+        reader,
+        block_size,
+        |chunks| -> Vec<Vec<T>> {
+            chunks
+                .into_par_iter()
+                .map(|chunk| {
+                    chunk
+                        .split(|byte| *byte == b'\n')
+                        .filter_map(|line| parse(trim_line(line)))
+                        .collect()
+                })
+                .collect()
+        },
+        |parsed| -> std::io::Result<()> {
+            parsed.into_iter().flatten().for_each(&mut visit);
+            Ok(())
+        },
+    )
 }
 
 /// Build the condensed taxonomy. Output (order, levels, rank codes, names)
@@ -326,18 +294,6 @@ mod tests {
             )
             .unwrap();
             assert_eq!(lines, expected, "block size {block_size}");
-        }
-    }
-
-    #[test]
-    fn line_chunks_end_at_line_ends() {
-        let data = b"a\nbb\nccc\ndddd\ne";
-        for parts in 1..8 {
-            let chunks = line_chunks(data, parts);
-            assert_eq!(chunks.concat(), data);
-            for chunk in &chunks[..chunks.len() - 1] {
-                assert_eq!(chunk.last(), Some(&b'\n'));
-            }
         }
     }
 
