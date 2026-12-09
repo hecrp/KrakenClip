@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use crate::krk_parser::{self, FlatTaxon, KrakenReport};
+use crate::par::for_each_in_order;
 
 const TAXON_LEVELS: &[(&str, &str)] = &[
     ("D", "domain"),
@@ -327,23 +328,29 @@ pub fn build_matrix(
     include_unclassified: bool,
 ) -> std::io::Result<AbundanceMatrix> {
     check_unique_names(jobs)?;
-    let reports: std::io::Result<Vec<_>> = jobs
-        .par_iter()
-        .map(|(file, sample_name)| {
-            let (report, _) = krk_parser::parse_kraken2_report(file).map_err(|error| {
-                std::io::Error::new(
-                    error.kind(),
-                    format!("Error parsing Kraken2 report file '{file}': {error}"),
-                )
-            })?;
-            Ok((sample_name, report))
-        })
-        .collect();
     let mut matrix = AbundanceMatrix::new(level);
     matrix.set_force_include_unclassified(include_unclassified);
-    for (sample_name, report) in &reports? {
-        matrix.add_sample(report, sample_name, min_abundance, proportional);
-    }
+    // Parsed in parallel a batch at a time and added in input order, so only
+    // one batch of report trees is in memory at once.
+    let mut names = jobs.iter().map(|(_, name)| name);
+    for_each_in_order(
+        jobs,
+        |(file, _)| {
+            krk_parser::parse_kraken2_report(file)
+                .map(|(report, _)| report)
+                .map_err(|error| {
+                    std::io::Error::new(
+                        error.kind(),
+                        format!("Error parsing Kraken2 report file '{file}': {error}"),
+                    )
+                })
+        },
+        |report| {
+            let name = names.next().expect("one report per job");
+            matrix.add_sample(&report, name, min_abundance, proportional);
+            Ok(())
+        },
+    )?;
     Ok(matrix)
 }
 

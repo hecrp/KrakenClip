@@ -25,7 +25,7 @@ use std::io::{BufRead, Write};
 use rayon::prelude::*;
 
 use crate::hash::FastMap;
-use crate::io_util::{open_buf_reader, open_buf_writer, OutputWriter};
+use crate::io_util::{open_buf_reader, open_buf_writer, push_decimal, OutputWriter};
 use crate::kreport_builder::write_kreport;
 use crate::ktaxonomy::KTaxonomy;
 use crate::logkrk_parser::{parse_log_taxid, parse_u64};
@@ -565,21 +565,6 @@ struct Scratch {
     indexed: IndexedHits,
 }
 
-/// Append `value` in decimal.
-fn push_decimal(out: &mut Vec<u8>, mut value: u32) {
-    let mut digits = [0_u8; 10];
-    let mut start = digits.len();
-    loop {
-        start -= 1;
-        digits[start] = b'0' + (value % 10) as u8;
-        value /= 10;
-        if value == 0 {
-            break;
-        }
-    }
-    out.extend_from_slice(&digits[start..]);
-}
-
 /// Split a per-read line into its five fields (the hit list keeps any tabs).
 fn read_fields(content: &[u8]) -> Option<[&[u8]; 5]> {
     let mut fields = content.splitn(5, |byte| *byte == b'\t');
@@ -648,10 +633,10 @@ fn reclassify_line(
         };
         out.extend_from_slice(name.as_bytes());
         out.extend_from_slice(b" (taxid ");
-        push_decimal(out, call);
+        push_decimal(out, u64::from(call));
         out.push(b')');
     } else {
-        push_decimal(out, call);
+        push_decimal(out, u64::from(call));
     }
     out.push(b'\t');
     out.extend_from_slice(length);
@@ -672,9 +657,9 @@ fn reclassify_line(
         let scores = &mut chunk.scores;
         scores.extend_from_slice(read_id);
         scores.push(b'\t');
-        push_decimal(scores, original);
+        push_decimal(scores, u64::from(original));
         let _ = write!(scores, "\t{original_score:.6}\t");
-        push_decimal(scores, call);
+        push_decimal(scores, u64::from(call));
         let _ = writeln!(scores, "\t{call_score:.6}");
     }
 }

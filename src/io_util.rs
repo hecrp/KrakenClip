@@ -69,6 +69,22 @@ fn compression_pool() -> &'static rayon::ThreadPool {
     })
 }
 
+/// Append `value` in decimal: for hot output loops, where `write!` and its
+/// formatting machinery cost more than the number itself.
+pub(crate) fn push_decimal(out: &mut Vec<u8>, mut value: u64) {
+    let mut digits = [0_u8; 20];
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        digits[start] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(&digits[start..]);
+}
+
 /// Returns true when the path or file contents indicate gzip compression.
 pub fn is_gzip_path(path: &str) -> bool {
     Path::new(path)
@@ -547,6 +563,16 @@ mod tests {
 
     fn sample(len: usize) -> Vec<u8> {
         (0..len).map(|index| b"ACGT\n"[index % 5]).collect()
+    }
+
+    #[test]
+    fn push_decimal_writes_any_u64() {
+        let mut out = Vec::new();
+        for value in [0, 7, 10, 4_294_967_296, u64::MAX] {
+            out.clear();
+            push_decimal(&mut out, value);
+            assert_eq!(out, value.to_string().as_bytes());
+        }
     }
 
     #[test]

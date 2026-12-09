@@ -7,14 +7,13 @@
 //! order, so a taxon keeps the parent, depth and name it had where it was
 //! first seen.
 
-use crate::io_util::open_buf_writer;
-use std::collections::HashMap;
 use std::error::Error;
 use std::io::Write;
 
-use rayon::prelude::*;
-
+use crate::hash::FastMap;
+use crate::io_util::{open_buf_writer, push_decimal};
 use crate::krk_parser::{collect_flat_taxons, FlatTaxon};
+use crate::par::for_each_in_order;
 
 const MAIN_LEVELS: [&str; 10] = ["U", "R", "D", "K", "P", "C", "O", "F", "G", "S"];
 
@@ -35,15 +34,24 @@ struct Node {
     level_id: String,
     tot_all: u64,
     tot_lvl: u64,
-    /// (clade, direct) reads per sample; `None` where the sample lacks the taxon.
-    per_sample: Vec<Option<(u64, u64)>>,
+    /// `(sample, clade, direct)` reads of the samples that have the taxon,
+    /// by sample index. Sparse: with many samples, most taxa are in few of
+    /// them, and a slot per sample would dominate memory.
+    per_sample: Vec<(u32, u64, u64)>,
     parent: Option<usize>,
     children: Vec<usize>,
 }
 
 impl Node {
     fn add_reads(&mut self, sample: usize, all_reads: u64, lvl_reads: u64) {
-        self.per_sample[sample] = Some((all_reads, lvl_reads));
+        // Reports are added in sample order, so a sample is either the last
+        // entry (a taxon listed twice in one report: the later row wins, as
+        // in KrakenTools) or a new one.
+        let sample = sample as u32;
+        match self.per_sample.last_mut() {
+            Some(last) if last.0 == sample => *last = (sample, all_reads, lvl_reads),
+            _ => self.per_sample.push((sample, all_reads, lvl_reads)),
+        }
         self.tot_all = self.tot_all.saturating_add(all_reads);
         self.tot_lvl = self.tot_lvl.saturating_add(lvl_reads);
     }
@@ -52,7 +60,7 @@ impl Node {
 #[derive(Default)]
 struct CombinedTree {
     nodes: Vec<Node>,
-    by_taxid: HashMap<u32, usize>,
+    by_taxid: FastMap<u32, usize>,
     root: Option<usize>,
     total_reads: u64,
     unclassified_total: u64,
@@ -76,7 +84,7 @@ impl CombinedTree {
             level_id,
             tot_all: 0,
             tot_lvl: 0,
-            per_sample: vec![None; self.unclassified.len()],
+            per_sample: Vec::new(),
             parent,
             children: Vec::new(),
         });
@@ -178,19 +186,22 @@ pub fn combine_kreports(
         options.sample_names.clone()
     };
 
-    let parsed: Result<Vec<_>, String> = input_files
-        .par_iter()
-        .map(|file| {
+    // Reports are parsed in parallel a batch at a time and merged in input
+    // order, so only one batch of parsed rows is in memory at once.
+    let mut tree = CombinedTree::new(input_files.len());
+    let mut sample = 0;
+    for_each_in_order(
+        input_files,
+        |file| {
             collect_flat_taxons(file, None)
                 .map_err(|error| format!("Error parsing '{file}': {error}"))
-        })
-        .collect();
-    let reports = parsed?;
-
-    let mut tree = CombinedTree::new(input_files.len());
-    for (sample, rows) in reports.iter().enumerate() {
-        tree.add_report(sample, rows);
-    }
+        },
+        |rows| {
+            tree.add_report(sample, &rows);
+            sample += 1;
+            Ok(())
+        },
+    )?;
 
     let mut writer = open_buf_writer(output_file)?;
     write_combined(&mut writer, &tree, input_files, &sample_names, options)?;
@@ -246,6 +257,10 @@ fn write_combined<W: Write>(
     let Some(root) = tree.root else {
         return Ok(());
     };
+    // Each line is built in a buffer with `push_decimal`: with many samples
+    // the per-sample columns are most of the output.
+    let samples = tree.unclassified.len();
+    let mut line = Vec::new();
     let mut stack = vec![root];
     while let Some(index) = stack.pop() {
         let node = &tree.nodes[index];
@@ -255,24 +270,36 @@ fn write_combined<W: Write>(
         children.sort_by_key(|child| tree.nodes[*child].tot_all);
         stack.extend(children);
 
-        write!(
-            writer,
-            "{:.4}\t{}\t{}\t",
-            percent(node.tot_all),
-            node.tot_all,
-            node.tot_lvl
-        )?;
+        line.clear();
+        write!(line, "{:.4}\t", percent(node.tot_all))?;
+        push_decimal(&mut line, node.tot_all);
+        line.push(b'\t');
+        push_decimal(&mut line, node.tot_lvl);
+        line.push(b'\t');
         if per_sample {
-            for reads in &node.per_sample {
-                let (all, lvl) = reads.unwrap_or((0, 0));
-                write!(writer, "{all}\t{lvl}\t")?;
+            let mut present = node.per_sample.iter().peekable();
+            for sample in 0..samples {
+                match present.next_if(|entry| entry.0 as usize == sample) {
+                    Some(&(_, all, lvl)) => {
+                        push_decimal(&mut line, all);
+                        line.push(b'\t');
+                        push_decimal(&mut line, lvl);
+                        line.push(b'\t');
+                    }
+                    None => line.extend_from_slice(b"0\t0\t"),
+                }
             }
         }
-        write!(writer, "{}\t{}\t", node.level_id, node.taxid)?;
+        line.extend_from_slice(node.level_id.as_bytes());
+        line.push(b'\t');
+        push_decimal(&mut line, u64::from(node.taxid));
+        line.push(b'\t');
         for _ in 0..node.level_num {
-            writer.write_all(b"  ")?;
+            line.extend_from_slice(b"  ");
         }
-        writeln!(writer, "{}", node.name)?;
+        line.extend_from_slice(node.name.as_bytes());
+        line.push(b'\n');
+        writer.write_all(&line)?;
     }
     Ok(())
 }
