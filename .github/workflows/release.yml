@@ -32,8 +32,8 @@ jobs:
           - { target: x86_64-apple-darwin, os: macos-latest, run: false }
           - { target: x86_64-pc-windows-msvc, os: windows-latest, run: true }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           toolchain: "1.86"
           target: ${{ matrix.target }}
@@ -68,7 +68,7 @@ jobs:
           fi
           if command -v sha256sum > /dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
           (cd dist && "${sum[@]}" "$archive" > "$archive.sha256")
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: krakenclip-${{ matrix.target }}
           path: |
@@ -84,8 +84,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
