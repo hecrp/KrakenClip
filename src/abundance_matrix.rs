@@ -1,4 +1,5 @@
-use crate::io_util::{open_buf_writer, STDIO_PATH};
+use crate::hash::FastMap;
+use crate::io_util::{open_buf_writer, push_decimal, STDIO_PATH};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
@@ -65,7 +66,7 @@ pub struct MatrixRow {
 
 #[derive(Default)]
 pub struct AbundanceMatrix {
-    taxa: HashMap<u32, TaxonCells>,
+    taxa: FastMap<u32, TaxonCells>,
     /// Sample names in insertion order; cells refer to them by index.
     samples: Vec<String>,
     sample_index: HashMap<String, usize>,
@@ -103,6 +104,18 @@ impl AbundanceMatrix {
         min_abundance: f64,
         proportional: bool,
     ) {
+        let cells = sample_cells(
+            report,
+            &self.level,
+            min_abundance,
+            proportional,
+            self.force_include_unclassified,
+        );
+        self.add_cells(sample_name, cells);
+    }
+
+    /// Add a sample from the cells [`sample_cells`] picked out of its report.
+    fn add_cells(&mut self, sample_name: &str, cells: Vec<Cell>) {
         self.invalidate_cache();
         let sample = match self.sample_index.get(sample_name) {
             Some(&index) => index,
@@ -113,45 +126,15 @@ impl AbundanceMatrix {
                 index
             }
         };
-        let total_reads = report.root.clade_reads as f64
-            + report
-                .unclassified
-                .as_ref()
-                .map_or(0.0, |entry| entry.clade_reads as f64);
-
-        if self.force_include_unclassified {
-            if let Some(unclassified) = &report.unclassified {
-                let abundance =
-                    abundance_value(unclassified.clade_reads, total_reads, proportional);
-                if abundance >= min_abundance {
-                    self.insert(
-                        unclassified.taxid,
-                        UNCLASSIFIED_NAME,
-                        &unclassified.rank,
-                        sample,
-                        abundance,
-                    );
-                }
-            }
-        }
-
-        // Iterative walk: report trees can be deep.
-        let mut stack = vec![&report.root];
-        while let Some(node) = stack.pop() {
-            if node.rank == self.level {
-                let abundance = abundance_value(node.clade_reads, total_reads, proportional);
-                if abundance >= min_abundance {
-                    self.insert(node.taxid, &node.name, &node.rank, sample, abundance);
-                }
-            }
-            stack.extend(node.children.iter().rev());
+        for cell in cells {
+            self.insert(cell.taxid, cell.name, cell.rank, sample, cell.abundance);
         }
     }
 
-    fn insert(&mut self, taxid: u32, name: &str, rank: &str, sample: usize, abundance: f64) {
+    fn insert(&mut self, taxid: u32, name: String, rank: String, sample: usize, abundance: f64) {
         let cells = self.taxa.entry(taxid).or_insert_with(|| TaxonCells {
-            name: name.to_string(),
-            rank: rank.to_string(),
+            name,
+            rank,
             values: Vec::new(),
         });
         match cells.values.last_mut() {
@@ -178,18 +161,11 @@ impl AbundanceMatrix {
     /// first, then by name and taxid.
     pub fn rows(&self) -> &[MatrixRow] {
         self.cached_rows.get_or_init(|| {
-            // Column of each sample index in the sorted sample order.
-            let sorted = self.sample_names();
-            let column: Vec<usize> = self
-                .samples
-                .iter()
-                .map(|name| sorted.binary_search(name).expect("sample is listed"))
-                .collect();
-            let mut rows: Vec<_> = self
-                .taxa
-                .iter()
-                .map(|(&taxid, cells)| {
-                    let mut values = vec![0.0; sorted.len()];
+            let column = self.sample_columns();
+            self.sorted_taxa()
+                .into_iter()
+                .map(|(taxid, cells)| {
+                    let mut values = vec![0.0; column.len()];
                     for &(sample, value) in &cells.values {
                         values[column[sample]] = value;
                     }
@@ -200,17 +176,35 @@ impl AbundanceMatrix {
                         values,
                     }
                 })
-                .collect();
-            rows.sort_by(|left, right| {
-                let left_unclassified = left.name == UNCLASSIFIED_NAME;
-                let right_unclassified = right.name == UNCLASSIFIED_NAME;
-                right_unclassified
-                    .cmp(&left_unclassified)
-                    .then_with(|| left.name.cmp(&right.name))
-                    .then_with(|| left.taxid.cmp(&right.taxid))
-            });
-            rows
+                .collect()
         })
+    }
+
+    /// Column of each sample index in the sorted sample order.
+    fn sample_columns(&self) -> Vec<usize> {
+        let sorted = self.sample_names();
+        self.samples
+            .iter()
+            .map(|name| sorted.binary_search(name).expect("sample is listed"))
+            .collect()
+    }
+
+    /// Taxa in row order: Unclassified first, then by name and taxid.
+    fn sorted_taxa(&self) -> Vec<(u32, &TaxonCells)> {
+        let mut taxa: Vec<_> = self
+            .taxa
+            .iter()
+            .map(|(&taxid, cells)| (taxid, cells))
+            .collect();
+        taxa.sort_unstable_by(|(left_taxid, left), (right_taxid, right)| {
+            let left_unclassified = left.name == UNCLASSIFIED_NAME;
+            let right_unclassified = right.name == UNCLASSIFIED_NAME;
+            right_unclassified
+                .cmp(&left_unclassified)
+                .then_with(|| left.name.cmp(&right.name))
+                .then_with(|| left_taxid.cmp(right_taxid))
+        });
+        taxa
     }
 
     /// The sample names and rows of [`sample_names`](Self::sample_names) and
@@ -238,12 +232,26 @@ impl AbundanceMatrix {
         }
         writeln!(writer)?;
 
-        for row in self.rows() {
-            write!(writer, "{}", row.name)?;
-            for abundance in &row.values {
-                write!(writer, "\t{abundance:.6}")?;
+        // Rows are written from the sparse cells through one reused line and
+        // one reused row of values: most cells of a large matrix are zero.
+        let column = self.sample_columns();
+        let mut values = vec![0.0; column.len()];
+        let mut line = Vec::new();
+        for (_, cells) in self.sorted_taxa() {
+            for &(sample, value) in &cells.values {
+                values[column[sample]] = value;
             }
-            writeln!(writer)?;
+            line.clear();
+            line.extend_from_slice(cells.name.as_bytes());
+            for &abundance in &values {
+                line.push(b'\t');
+                push_fixed6(&mut line, abundance);
+            }
+            line.push(b'\n');
+            writer.write_all(&line)?;
+            for &(sample, _) in &cells.values {
+                values[column[sample]] = 0.0;
+            }
         }
 
         writer.finish()?;
@@ -332,12 +340,23 @@ pub fn build_matrix(
     matrix.set_force_include_unclassified(include_unclassified);
     // Parsed in parallel a batch at a time and added in input order, so only
     // one batch of report trees is in memory at once.
+    // The cells are picked out on the parsing threads, so the report trees are
+    // freed there too.
+    let level = matrix.level.clone();
     let mut names = jobs.iter().map(|(_, name)| name);
     for_each_in_order(
         jobs,
         |(file, _)| {
             krk_parser::parse_kraken2_report(file)
-                .map(|(report, _)| report)
+                .map(|(report, _)| {
+                    sample_cells(
+                        &report,
+                        &level,
+                        min_abundance,
+                        proportional,
+                        include_unclassified,
+                    )
+                })
                 .map_err(|error| {
                     std::io::Error::new(
                         error.kind(),
@@ -345,13 +364,84 @@ pub fn build_matrix(
                     )
                 })
         },
-        |report| {
+        |cells| {
             let name = names.next().expect("one report per job");
-            matrix.add_sample(&report, name, min_abundance, proportional);
+            matrix.add_cells(name, cells);
             Ok(())
         },
     )?;
     Ok(matrix)
+}
+
+/// One value of a sample, with the taxon's name and rank.
+struct Cell {
+    taxid: u32,
+    name: String,
+    rank: String,
+    abundance: f64,
+}
+
+/// The cells of one report at `level` (a canonical rank code), in report
+/// order: Unclassified first when `include_unclassified`, then the taxa of the
+/// root's tree at that rank with an abundance of at least `min_abundance`.
+fn sample_cells(
+    report: &KrakenReport,
+    level: &str,
+    min_abundance: f64,
+    proportional: bool,
+    include_unclassified: bool,
+) -> Vec<Cell> {
+    let total_reads = report.root.clade_reads as f64
+        + report
+            .unclassified
+            .as_ref()
+            .map_or(0.0, |entry| entry.clade_reads as f64);
+    let mut cells = Vec::new();
+    if include_unclassified {
+        if let Some(unclassified) = &report.unclassified {
+            let abundance = abundance_value(unclassified.clade_reads, total_reads, proportional);
+            if abundance >= min_abundance {
+                cells.push(Cell {
+                    taxid: unclassified.taxid,
+                    name: UNCLASSIFIED_NAME.to_string(),
+                    rank: unclassified.rank.clone(),
+                    abundance,
+                });
+            }
+        }
+    }
+    // Iterative walk: report trees can be deep.
+    let mut stack = vec![&report.root];
+    while let Some(node) = stack.pop() {
+        if node.rank == level {
+            let abundance = abundance_value(node.clade_reads, total_reads, proportional);
+            if abundance >= min_abundance {
+                cells.push(Cell {
+                    taxid: node.taxid,
+                    name: node.name.clone(),
+                    rank: node.rank.clone(),
+                    abundance,
+                });
+            }
+        }
+        stack.extend(node.children.iter().rev());
+    }
+    cells
+}
+
+/// Append `value` as `format!("{value:.6}")` does, without the formatter
+/// for the common cases: zero and whole read counts.
+fn push_fixed6(out: &mut Vec<u8>, value: f64) {
+    // Every whole number below 2^53 is exact, so its six decimals are zeros.
+    if (0.0..9_007_199_254_740_992.0).contains(&value)
+        && value.fract() == 0.0
+        && value.is_sign_positive()
+    {
+        push_decimal(out, value as u64);
+        out.extend_from_slice(b".000000");
+    } else {
+        write!(out, "{value:.6}").expect("writing to a Vec cannot fail");
+    }
 }
 
 fn abundance_value(reads: u64, total_reads: f64, proportional: bool) -> f64 {
@@ -389,6 +479,39 @@ pub fn get_taxonomic_level_name(level: &str) -> Option<&str> {
 mod tests {
     use super::*;
     use crate::krk_parser::{TaxonEntry, TaxonIndex};
+
+    #[test]
+    fn push_fixed6_matches_the_formatter() {
+        let values = [
+            0.0,
+            -0.0,
+            1.0,
+            42.0,
+            1e15,
+            9_007_199_254_740_991.0,
+            9_007_199_254_740_992.0,
+            1e300,
+            0.5,
+            0.0000005,
+            0.0000015,
+            12.3456789,
+            -3.0,
+            -0.25,
+            f64::MIN_POSITIVE,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        for value in values {
+            let mut out = Vec::new();
+            push_fixed6(&mut out, value);
+            assert_eq!(
+                String::from_utf8(out).unwrap(),
+                format!("{value:.6}"),
+                "{value:e}"
+            );
+        }
+    }
 
     fn report(species: &[(u32, &str, u64)]) -> KrakenReport {
         let total = species.iter().map(|(_, _, reads)| reads).sum();
