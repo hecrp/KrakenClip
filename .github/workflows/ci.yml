@@ -2,6 +2,9 @@ name: CI
 
 on:
   push:
+    # Dependabot branches are already tested by their pull_request run.
+    branches-ignore: ["dependabot/**"]
+    tags: ["v*"]
   pull_request:
 
 permissions:
