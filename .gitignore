@@ -8,8 +8,16 @@ environment.yml
 data/
 NOTES.md
 
-# Benchmark files and results
-benchmarks/
+# Benchmark files and results; only the KrakenTools comparison (scripts and
+# saved results) is tracked, not what running it there produces
+benchmarks/*
+!benchmarks/krakentools-comparison/
+benchmarks/krakentools-comparison/*
+!benchmarks/krakentools-comparison/README.md
+!benchmarks/krakentools-comparison/scripts/
+!benchmarks/krakentools-comparison/results/
+benchmarks/krakentools-comparison/results/*
+!benchmarks/krakentools-comparison/results/*-*-*-*/
 
 # Python
 python_parser/

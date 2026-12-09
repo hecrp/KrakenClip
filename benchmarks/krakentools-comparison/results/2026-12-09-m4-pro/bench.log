@@ -1,0 +1,94 @@
+genus for extract: 79887; 200 kreports, 200 bracken files
+
+## make-ktaxonomy
+  krakentools  median    7.259s  min    7.206s  cpu    7.252s  rss   1143.8 MB  n=3
+  kc-8de4b5c   median    1.067s  min    1.006s  cpu    1.062s  rss    589.4 MB  n=7
+  kc-4fa2517     median    0.353s  min    0.340s  cpu    1.392s  rss    702.0 MB  n=7
+
+## make-kreport
+  krakentools  median    3.764s  min    3.727s  cpu    3.754s  rss     64.2 MB  n=3
+  kc-8de4b5c   median    0.407s  min    0.402s  cpu    0.405s  rss     45.4 MB  n=7
+  kc-4fa2517     median    0.125s  min    0.121s  cpu    1.169s  rss    176.3 MB  n=7
+
+## make-kreport-gz-input
+  kc-8de4b5c   median    1.972s  min    1.962s  cpu    2.276s  rss     45.1 MB  n=7
+  kc-4fa2517     median    1.967s  min    1.955s  cpu    2.267s  rss     45.2 MB  n=7
+
+## make-kreport-bgzf-input
+  kc-8de4b5c   median    2.042s  min    2.036s  cpu    2.345s  rss     45.1 MB  n=7
+  kc-4fa2517     median    0.361s  min    0.351s  cpu    3.804s  rss     62.9 MB  n=7
+
+## make-kreport-read-len
+  krakentools  median    5.351s  min    5.251s  cpu    5.335s  rss     64.6 MB  n=3
+  kc-8de4b5c   median    0.496s  min    0.485s  cpu    0.494s  rss     45.4 MB  n=7
+  kc-4fa2517     median    0.127s  min    0.123s  cpu    1.223s  rss    164.3 MB  n=7
+
+## reclassify
+  kc-8de4b5c   median    2.858s  min    1.151s  cpu    9.758s  rss    342.8 MB  n=7
+  kc-4fa2517     median    2.984s  min    1.254s  cpu    9.805s  rss    349.5 MB  n=7
+
+## reclassify-report-scores
+  kc-8de4b5c   median    4.164s  min    3.784s  cpu   11.725s  rss    401.0 MB  n=7
+  kc-4fa2517     median    4.346s  min    3.745s  cpu   11.758s  rss    389.0 MB  n=7
+
+## reclassify-gz-output
+  kc-8de4b5c   median    5.591s  min    5.546s  cpu   14.181s  rss    345.0 MB  n=7
+  kc-4fa2517     median    1.311s  min    1.261s  cpu   15.090s  rss    531.9 MB  n=7
+
+## reclassify-bgzf-input
+  kc-8de4b5c   median    3.524s  min    3.379s  cpu   11.915s  rss    356.7 MB  n=7
+  kc-4fa2517     median    3.074s  min    2.584s  cpu   13.371s  rss    415.1 MB  n=7
+
+## extract-paired-children-gz-fastq
+  krakentools  median    5.568s  min    5.508s  cpu    5.561s  rss     52.7 MB  n=3
+  kc-8de4b5c   median    0.262s  min    0.260s  cpu    0.590s  rss     22.0 MB  n=7
+  kc-4fa2517     median    0.265s  min    0.263s  cpu    0.592s  rss     20.0 MB  n=7
+
+## extract-paired-children
+  krakentools  median    4.749s  min    4.689s  cpu    4.745s  rss     52.2 MB  n=3
+  kc-8de4b5c   median    0.186s  min    0.182s  cpu    0.184s  rss     14.0 MB  n=7
+  kc-4fa2517     median    0.184s  min    0.182s  cpu    0.182s  rss     14.0 MB  n=7
+
+## combine-kreports-200
+  krakentools  median    4.867s  min    4.849s  cpu    4.834s  rss    261.3 MB  n=3
+  kc-8de4b5c   median    0.619s  min    0.611s  cpu    0.935s  rss    756.8 MB  n=7
+  kc-4fa2517     median    0.175s  min    0.168s  cpu    0.481s  rss    213.2 MB  n=7
+
+## abundance-matrix-200-tsv
+  kc-8de4b5c   median    0.510s  min    0.505s  cpu    1.159s  rss    809.3 MB  n=7
+  kc-4fa2517     median    0.181s  min    0.177s  cpu    0.698s  rss    247.8 MB  n=7
+
+## abundance-matrix-200-biom
+  kc-8de4b5c   median    0.308s  min    0.302s  cpu    0.945s  rss    808.9 MB  n=7
+  kc-4fa2517     median    0.145s  min    0.142s  cpu    0.675s  rss    308.6 MB  n=7
+
+## kreport2mpa
+  krakentools  median    0.045s  min    0.045s  cpu    0.043s  rss     17.7 MB  n=3
+  kc-8de4b5c   median    0.007s  min    0.006s  cpu    0.007s  rss      8.8 MB  n=7
+  kc-4fa2517     median    0.006s  min    0.006s  cpu    0.005s  rss      7.8 MB  n=7
+
+## kreport2krona
+  krakentools  median    0.053s  min    0.050s  cpu    0.051s  rss     21.2 MB  n=3
+  kc-8de4b5c   median    0.009s  min    0.008s  cpu    0.009s  rss     13.6 MB  n=7
+  kc-4fa2517     median    0.008s  min    0.008s  cpu    0.007s  rss     12.4 MB  n=7
+
+## mpa-200-combined
+  krakentools  median   10.725s  min   10.700s  cpu   10.353s  rss    117.8 MB  n=3
+  kc-8de4b5c   median    0.757s  min    0.735s  cpu    1.082s  rss   1013.7 MB  n=7
+  kc-4fa2517     median    0.238s  min    0.233s  cpu    0.766s  rss    231.6 MB  n=7
+
+## alpha-diversity-shannon
+  krakentools  median    0.017s  min    0.017s  cpu    0.016s  rss     18.0 MB  n=3
+  kc-8de4b5c   median    0.003s  min    0.003s  cpu    0.002s  rss      4.1 MB  n=7
+  kc-4fa2517     median    0.003s  min    0.003s  cpu    0.002s  rss      4.1 MB  n=7
+
+## filter-bracken-exclude
+  krakentools  median    0.022s  min    0.021s  cpu    0.020s  rss     18.7 MB  n=3
+  kc-8de4b5c   median    0.004s  min    0.003s  cpu    0.003s  rss      5.0 MB  n=7
+  kc-4fa2517     median    0.003s  min    0.003s  cpu    0.002s  rss      5.0 MB  n=7
+
+## beta-diversity-200-bracken
+  krakentools  median    3.306s  min    3.277s  cpu    3.304s  rss     95.8 MB  n=3
+  kc-8de4b5c   median    0.049s  min    0.045s  cpu    0.489s  rss     65.2 MB  n=7
+  kc-4fa2517     median    0.046s  min    0.045s  cpu    0.503s  rss     65.0 MB  n=7
+BENCH_DONE

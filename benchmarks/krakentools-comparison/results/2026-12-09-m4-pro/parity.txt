@@ -1,0 +1,13 @@
+make_ktaxonomy (--raw-ranks): identical
+make_ktaxonomy (default): 124 of    98656 lines recoded
+make_kreport: identical
+make-kreport plain vs BGZF input: identical
+kreport2mpa: identical
+kreport2krona: identical
+combine_mpa body (10 reports): identical
+alpha: KT Shannon's diversity: 5.801415041527421  | KC 5.801415 
+filter_bracken: identical
+extract gz R1: identical
+extract gz R2: identical
+reclassify plain vs BGZF input: identical
+PARITY_DONE

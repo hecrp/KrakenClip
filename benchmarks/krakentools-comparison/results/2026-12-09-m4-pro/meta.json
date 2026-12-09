@@ -1,0 +1,49 @@
+{
+  "date": "2026-12-09",
+  "machine": {
+    "model": "MacBook Pro, Apple M4 Pro",
+    "cpu_cores": 14,
+    "memory_gb": 48,
+    "os": "macOS 27.2.1"
+  },
+  "implementations": {
+    "krakentools": {
+      "repository": "https://github.com/jenniferlu717/KrakenTools",
+      "commit": "3199bea2b4768b2bb435f04483f5af3d8e51d4ae",
+      "commit_date": "2025-08-01",
+      "python": "3.12.12",
+      "biopython": "1.88",
+      "numpy": "2.5.5"
+    },
+    "kc-8de4b5c": {
+      "description": "KrakenClip before the parallel BGZF / multi-threaded parsing work",
+      "commit": "8de4b5c"
+    },
+    "kc-4fa2517": {
+      "description": "KrakenClip with parallel BGZF inflation, parallel taxonomy and Kraken-output parsing, streaming MPA merge",
+      "commit": "4fa2517"
+    },
+    "rust": "rustc 1.85.0, cargo build --release --locked"
+  },
+  "method": {
+    "repetitions": {"krakenclip": 7, "krakentools": 3},
+    "warmup": "one untimed run of each KrakenClip binary per case (page cache)",
+    "order": "implementations interleaved within each repetition",
+    "wall_s": "time.perf_counter around the child process",
+    "cpu_s": "ru_utime + ru_stime from os.wait4",
+    "rss_mb": "ru_maxrss from os.wait4 (peak resident memory of the child)",
+    "summary": "median wall, min/max wall, median CPU, max peak RSS over the repetitions",
+    "outputs": "written to the local disk and deleted after every run"
+  },
+  "dataset": {
+    "generator": "scripts/gen.py, seed 20261209, on the NCBI taxdump downloaded 2026-12-09",
+    "taxonomy": "98,656 taxa in db.ktaxonomy (60,000 database species, 80,000 seqid2taxid lines)",
+    "reads.kraken": "10,000,000 paired reads (150+150 bp), 3,000-species log-normal community, 1.59 GB",
+    "reads.kraken.gz": "single-member gzip -1, 582 MB",
+    "reads.kraken.bgz.gz": "BGZF (Biopython bgzf), 492 MB",
+    "reads1M.kraken": "first 1,000,000 reads, the extract input",
+    "reads_R1.fq / reads_R2.fq": "1,000,000 reads each, 319 MB (gzip copies 52 MB)",
+    "samples": "200 reports (50,000 reads each, 1,500-species false-positive tail) and 200 Bracken tables",
+    "extract target": "the largest genus of reads.kreport (taxid 79887) with --include-children"
+  }
+}

@@ -313,7 +313,8 @@ Design invariants:
 - mimalloc as the global allocator (default `mimalloc` feature; build with `--no-default-features` to use the system allocator)
 - numeric taxids and early filtering
 - flat kreport iteration when a full tree is unnecessary
-- Rayon only for multi-file workloads (abundance, combine, beta)
+- Rayon for multi-file workloads (abundance, combine, beta, MPA merge), for taxonomy dumps and
+  uncompressed Kraken output (read in parallel ranges), and for BGZF input (blocks inflated on all cores)
 - no heavy numeric dependencies
 
 ```bash
@@ -322,6 +323,8 @@ cargo bench --bench pipeline_benchmark -- --quick
 ```
 
 Benchmarks cover report parsing, extract, abundance/BIOM, MPA/Krona lineage export, Bracken filter/alpha, beta diversity, combine-kreports, make-kreport, and reclassify.
+
+End-to-end timings and peak memory against the KrakenTools scripts, with the scripts that produce them and CSV files for charts, are in [`benchmarks/krakentools-comparison`](benchmarks/krakentools-comparison/README.md). On an Apple M4 Pro, KrakenClip is 20–45× faster on the large inputs (`make_ktaxonomy`, `make_kreport`, `extract_kraken_reads`, `combine_kreports`, `combine_mpa`) and 73× on beta diversity of 200 samples.
 
 ## Library usage
 
